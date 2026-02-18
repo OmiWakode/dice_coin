@@ -12,12 +12,13 @@ class Dice extends StatefulWidget {
 
 class _Dice extends State<Dice> {
   var _minpadding = 5.0;
-  int _diceNumber;
+  late int _diceNumber;
   bool diceRolled = false;
   @override
   void initState() {
     ShakeDetector detector = ShakeDetector.waitForStart(
-        onPhoneShake: () {
+        onPhoneShake: (shakeEvent) {
+          // Try using shakeEvent
           diceRoll();
         }
     );

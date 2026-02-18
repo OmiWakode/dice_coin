@@ -3,11 +3,9 @@ import 'pages/dice.dart';
 import 'pages/coin.dart';
 import 'package:page_view_indicators/circle_page_indicator.dart';
 import 'package:page_view_indicators/page_view_indicators.dart';
-import 'package:admob_flutter/admob_flutter.dart';
 
 
 void main() {
-  Admob.initialize("ca-app-pub-8776712646869584~2411021327");
   runApp(DiceCoin());
 }
 
@@ -51,7 +49,7 @@ class DiceCoin extends StatelessWidget {
                 ],
               ),
             ),
-            AdmobBanner(adUnitId: 'ca-app-pub-8776712646869584/8943025689', adSize: AdmobBannerSize.BANNER)
+            // AdmobBanner(adUnitId: 'ca-app-pub-8776712646869584/8943025689', adSize: AdmobBannerSize.BANNER)
           ],
         ));
   }

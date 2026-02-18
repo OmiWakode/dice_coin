@@ -9,12 +9,13 @@ class Coin extends StatefulWidget {
 
 class _CoinState extends State<Coin> {
   var _minpadding = 5.0;
-  int _coinNumber;
+  late int _coinNumber;
   bool coinTossed = false;
 
   @override
   void initState() {
-    ShakeDetector detector = ShakeDetector.waitForStart(onPhoneShake: () {
+    ShakeDetector detector = ShakeDetector.waitForStart(onPhoneShake: (shakeEvent) {
+      // Do we need to
       coinToss();
     });
 
