@@ -8,7 +8,11 @@
     <application
         android:name="${applicationName}"
         android:label="Dice &amp; Coin"
-        android:icon="@mipmap/launcher_icon">
+        android:icon="@mipmap/launcher_icon"
+        android:usesCleartextTraffic="true">
+        <meta-data
+            android:name="com.google.android.gms.ads.APPLICATION_ID"
+            android:value="ca-app-pub-8894765085338482~3037414493"/>
         <activity
             android:name=".MainActivity"
             android:launchMode="singleTop"
@@ -29,8 +33,5 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <meta-data
-            android:name="com.google.android.gms.ads.APPLICATION_ID"
-            android:value="ca-app-pub-8776712646869584~2411021327"/>
     </application>
 </manifest>

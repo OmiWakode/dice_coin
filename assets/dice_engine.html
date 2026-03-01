@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <style> body { margin: 0; overflow: hidden; background-color: transparent; } canvas { display: block; } </style>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/cannon.js/0.6.2/cannon.min.js"></script>
+</head>
+<body>
+<script>
+    let scene, camera, renderer, world, diceBody, floorBody, diceMesh;
+    let isRolling = false;
+    let isModelLoaded = false;
+
+    init();
+    animate();
+
+    function init() {
+    // --- SCENE ---
+    scene = new THREE.Scene();
+
+    // 1. FIX CAMERA (Zoom out slightly)
+    // Field of View 45 is better for keeping things in frame
+    camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+    // Move Camera HIGHER (y=12) and FURTHER BACK (z=5) to see the whole table
+    camera.position.set(0, 25, 0);
+    camera.lookAt(0, 0, 0); // Look directly down at the center
+
+    // --- LIGHTS ---
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+    scene.add(ambientLight);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+    dirLight.position.set(5, 10, 5);
+    dirLight.castShadow = true;
+    scene.add(dirLight);
+
+    // --- RENDERER ---
+    renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    // 2. IMPORTANT: Handle High-DPI screens (like Pixel/iPhone)
+    renderer.setPixelRatio(window.devicePixelRatio);
+    document.body.appendChild(renderer.domElement);
+
+    // --- PHYSICS ---
+    world = new CANNON.World();
+    world.gravity.set(0, -25, 0); // Heavier gravity prevents "floating" out of view
+    world.broadphase = new CANNON.NaiveBroadphase();
+
+    const floorMat = new CANNON.Material();
+    const wallMat = new CANNON.Material(); // Material for walls
+    const diceMat = new CANNON.Material();
+
+    const floorContact = new CANNON.ContactMaterial(floorMat, diceMat, { friction: 0.05, restitution: 0.5 });
+    const wallContact = new CANNON.ContactMaterial(wallMat, diceMat, { friction: 0.0, restitution: 0.8 }); // Bouncy walls
+
+    world.addContactMaterial(floorContact);
+    world.addContactMaterial(wallContact);
+
+    // Floor
+    const floorShape = new CANNON.Plane();
+    floorBody = new CANNON.Body({ mass: 0, material: floorMat });
+    floorBody.addShape(floorShape);
+    floorBody.quaternion.setFromAxisAngle(new CANNON.Vec3(1, 0, 0), -Math.PI / 2);
+    world.addBody(floorBody);
+
+    // --- 3. INVISIBLE WALLS (The "Arena") ---
+    // These keep the dice inside the camera view
+    createWall(0, 5, -6, 20, 10, 1, wallMat);  // Top Wall
+    createWall(0, 5, 6, 20, 10, 1, wallMat);   // Bottom Wall
+    createWall(-4, 5, 0, 1, 10, 20, wallMat);  // Left Wall
+    createWall(4, 5, 0, 1, 10, 20, wallMat);   // Right Wall
+
+    // Shadow Plane (Visual only)
+    const planeGeo = new THREE.PlaneGeometry(30, 30);
+    const planeMat = new THREE.ShadowMaterial({ opacity: 0.3 });
+    const planeMesh = new THREE.Mesh(planeGeo, planeMat);
+    planeMesh.rotation.x = -Math.PI / 2;
+    planeMesh.receiveShadow = true;
+    scene.add(planeMesh);
+
+    // Dice Body
+    const shape = new CANNON.Box(new CANNON.Vec3(0.5, 0.5, 0.5));
+    diceBody = new CANNON.Body({ mass: 1, material: diceMat });
+    diceBody.addShape(shape);
+    diceBody.position.set(0, 5, 0);
+    world.addBody(diceBody);
+
+    // 4. ADD RESIZE LISTENER
+    window.addEventListener('resize', onWindowResize, false);
+
+    if(window.DiceChannel) window.DiceChannel.postMessage("READY");
+  }
+
+  // --- HELPER FUNCTIONS ---
+
+  function createWall(x, y, z, w, h, d, material) {
+    const shape = new CANNON.Box(new CANNON.Vec3(w/2, h/2, d/2));
+    const body = new CANNON.Body({ mass: 0, material: material });
+    body.addShape(shape);
+    body.position.set(x, y, z);
+    world.addBody(body);
+  }
+
+  function onWindowResize() {
+      // Force a minimum size of 1x1 pixel. Never allow 0!
+      const width = Math.max(1, window.innerWidth);
+      const height = Math.max(1, window.innerHeight);
+
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+      renderer.setSize(width, height);
+  }
+
+    // --- CALLED BY FLUTTER TO INJECT MODEL ---
+    window.loadDiceFromBase64 = function(base64String) {
+      const binaryString = window.atob(base64String);
+      const len = binaryString.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+          bytes[i] = binaryString.charCodeAt(i);
+      }
+
+      const loader = new THREE.GLTFLoader();
+      loader.parse(bytes.buffer, '', function(gltf) {
+        diceMesh = gltf.scene;
+        diceMesh.scale.set(2, 2, 2); // Adjust scale to match physics box
+
+        diceMesh.traverse((node) => {
+          if (node.isMesh) {
+              node.castShadow = true;
+              node.receiveShadow = true;
+          }
+        });
+
+        scene.add(diceMesh);
+        isModelLoaded = true;
+      }, function(e) { console.error(e); });
+    }
+
+    // --- THROW LOGIC ---
+    window.throwDice = function() {
+      if(!isModelLoaded) return;
+      isRolling = true;
+
+      diceBody.position.set(0, 5, 0);
+      diceBody.velocity.set(0, 0, 0);
+      diceBody.angularVelocity.set(0, 0, 0);
+      diceBody.quaternion.setFromEuler(Math.random()*Math.PI, Math.random()*Math.PI, Math.random()*Math.PI);
+
+      // Throw Forces
+      const forceX = (Math.random() - 0.5) * 5;
+      const forceZ = (Math.random() - 0.5) * 5;
+      diceBody.applyImpulse(new CANNON.Vec3(forceX, 10, forceZ), new CANNON.Vec3(0, 0, 0));
+      diceBody.angularVelocity.set(Math.random()*15, Math.random()*15, Math.random()*15);
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+      world.step(1 / 60);
+
+      if (diceMesh && diceBody) {
+        diceMesh.position.copy(diceBody.position);
+        diceMesh.quaternion.copy(diceBody.quaternion);
+      }
+
+      renderer.render(scene, camera);
+
+      if (isRolling && diceBody.velocity.length() < 0.1 && diceBody.angularVelocity.length() < 0.1) {
+         if(diceBody.position.y < 1.0) {
+             isRolling = false;
+             determineFace();
+         }
+      }
+    }
+
+    function determineFace() {
+      const worldUp = new THREE.Vector3(0, 1, 0);
+      // Standard Face Normals (Adjust if your model is different)
+      const faces = [
+        { vector: new THREE.Vector3(0, 1, 0), id: 6 }, // Top
+        { vector: new THREE.Vector3(0, -1, 0), id: 1 }, // Bottom
+        { vector: new THREE.Vector3(1, 0, 0), id: 3 }, // Right
+        { vector: new THREE.Vector3(-1, 0, 0), id: 5 }, // Left
+        { vector: new THREE.Vector3(0, 0, 1), id: 2 }, // Front
+        { vector: new THREE.Vector3(0, 0, -1), id: 4 } // Back
+      ];
+
+      let maxDot = -1;
+      let result = 1;
+
+      faces.forEach(face => {
+        const transformedVector = face.vector.clone().applyQuaternion(diceMesh.quaternion);
+        const dot = transformedVector.dot(worldUp);
+        if (dot > maxDot) {
+          maxDot = dot;
+          result = face.id;
+        }
+      });
+
+      if(window.DiceChannel) window.DiceChannel.postMessage(result.toString());
+    }
+</script>
+</body>
+</html>

@@ -51,13 +51,11 @@ android {
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    // ADD THIS BLOCK
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_21
         targetCompatibility JavaVersion.VERSION_21
     }
 
-    // AND ADD THIS BLOCK
     kotlinOptions {
         jvmTarget = '21'
     }

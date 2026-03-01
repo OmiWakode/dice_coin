@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <style> body { margin: 0; overflow: hidden; background-color: transparent; } canvas { display: block; } </style>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/cannon.js/0.6.2/cannon.min.js"></script>
+</head>
+<body>
+<script>
+    let scene, camera, renderer, world, coinBody, floorBody, coinMesh;
+    let isFlipping = false;
+
+    init();
+    animate();
+
+    function init() {
+      scene = new THREE.Scene();
+
+      camera = new THREE.PerspectiveCamera(35, window.innerWidth / window.innerHeight, 0.1, 100);
+      camera.position.set(0, 18, 0);
+      camera.lookAt(0, 0, 0);
+
+      // --- LIGHTING ---
+      const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+      scene.add(ambientLight);
+
+      // Angled light to highlight the indentation walls
+      const dirLight = new THREE.DirectionalLight(0xffffff, 1.8);
+      dirLight.position.set(6, 15, 6);
+      dirLight.castShadow = true;
+      scene.add(dirLight);
+
+      const backLight = new THREE.PointLight(0x4488ff, 2.0);
+      backLight.position.set(0, -5, -5);
+      scene.add(backLight);
+
+      renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.shadowMap.enabled = true;
+      renderer.outputEncoding = THREE.sRGBEncoding;
+      renderer.setPixelRatio(window.devicePixelRatio);
+      document.body.appendChild(renderer.domElement);
+
+      // --- PHYSICS ---
+      world = new CANNON.World();
+      world.gravity.set(0, -25, 0);
+      world.broadphase = new CANNON.NaiveBroadphase();
+
+      const floorMat = new CANNON.Material();
+      const coinMat = new CANNON.Material();
+      const contactMat = new CANNON.ContactMaterial(floorMat, coinMat, {
+        friction: 0.3, restitution: 0.5
+      });
+      world.addContactMaterial(contactMat);
+
+      const floorShape = new CANNON.Plane();
+      floorBody = new CANNON.Body({ mass: 0, material: floorMat });
+      floorBody.addShape(floorShape);
+      floorBody.quaternion.setFromAxisAngle(new CANNON.Vec3(1, 0, 0), -Math.PI / 2);
+      world.addBody(floorBody);
+
+      createWall(0, 5, -5, 15, 10, 1);
+      createWall(0, 5, 5, 15, 10, 1);
+      createWall(-5, 5, 0, 1, 10, 15);
+      createWall(5, 5, 0, 1, 10, 15);
+
+      // --- COIN CONSTRUCTION ---
+      const group = new THREE.Group();
+
+      // 1. Transparent Sapphire Glass
+      const glassMat = new THREE.MeshPhysicalMaterial({
+        color: 0x001133,
+        metalness: 0.0,
+        roughness: 0.1,
+        transmission: 0.85,     // Very clear
+        thickness: 1.0,
+        envMapIntensity: 2.0,
+        clearcoat: 1.0,
+        side: THREE.DoubleSide
+      });
+
+      // 2. Opaque Dark Navy (For Letters & Core)
+      const opaqueMat = new THREE.MeshStandardMaterial({
+        color: 0x000515,
+        roughness: 0.9,  // Matte (Non-shiny)
+        metalness: 0.1
+      });
+
+      // LAYER 1: The Core (Solid Center Slab)
+      const coreGeo = new THREE.CylinderGeometry(1.48, 1.48, 0.05, 64);
+      const coreMesh = new THREE.Mesh(coreGeo, opaqueMat);
+      group.add(coreMesh);
+
+      // --- SHAPE DEFINITIONS ---
+
+      // Base Circle
+      const circleShape = new THREE.Shape();
+      circleShape.absarc(0, 0, 1.5, 0, Math.PI * 2, false);
+
+      // H Path (Used for Hole AND Solid Letter)
+      const hPath = new THREE.Path();
+      hPath.moveTo(-0.55, -0.6); hPath.lineTo(-0.25, -0.6);
+      hPath.lineTo(-0.25, -0.15); hPath.lineTo(0.25, -0.15);
+      hPath.lineTo(0.25, -0.6); hPath.lineTo(0.55, -0.6);
+      hPath.lineTo(0.55, 0.6); hPath.lineTo(0.25, 0.6);
+      hPath.lineTo(0.25, 0.15); hPath.lineTo(-0.25, 0.15);
+      hPath.lineTo(-0.25, 0.6); hPath.lineTo(-0.55, 0.6);
+      hPath.lineTo(-0.55, -0.6);
+
+      // T Path (Used for Hole AND Solid Letter)
+      const tPath = new THREE.Path();
+      tPath.moveTo(-0.6, 0.6); tPath.lineTo(0.6, 0.6);
+      tPath.lineTo(0.6, 0.3); tPath.lineTo(0.175, 0.3);
+      tPath.lineTo(0.175, -0.6); tPath.lineTo(-0.175, -0.6);
+      tPath.lineTo(-0.175, 0.3); tPath.lineTo(-0.6, 0.3);
+      tPath.lineTo(-0.6, 0.6);
+
+      // Settings
+      // Glass is thicker (0.08) to stand taller than letter
+      const glassSettings = { curveSegments: 32, depth: 0.08, bevelEnabled: true, bevelThickness: 0.01, bevelSize: 0.01, bevelSegments: 2 };
+      // Letter is thinner (0.06) so it sits sunken
+      const letterSettings = { curveSegments: 32, depth: 0.06, bevelEnabled: false };
+
+      // --- SIDE A: HEADS (H) ---
+
+      // 1. The Glass Face (Circle MINUS H)
+      const hGlassShape = new THREE.Shape();
+      hGlassShape.copy(circleShape);
+      hGlassShape.holes.push(hPath); // Cut the hole
+
+      const hGlassGeo = new THREE.ExtrudeGeometry(hGlassShape, glassSettings);
+      const hGlassMesh = new THREE.Mesh(hGlassGeo, glassMat);
+      hGlassMesh.rotation.x = -Math.PI / 2; // FIXED: Extrude UPWARDS (+Y)
+      hGlassMesh.position.y = 0.023; // Sit on core
+      group.add(hGlassMesh);
+
+      // 2. The Opaque Letter (Solid H)
+      // We recreate the shape from the path points for extrusion
+      const hSolidShape = new THREE.Shape();
+      hSolidShape.moveTo(-0.55, -0.6); hSolidShape.lineTo(-0.25, -0.6);
+      hSolidShape.lineTo(-0.25, -0.15); hSolidShape.lineTo(0.25, -0.15);
+      hSolidShape.lineTo(0.25, -0.6); hSolidShape.lineTo(0.55, -0.6);
+      hSolidShape.lineTo(0.55, 0.6); hSolidShape.lineTo(0.25, 0.6);
+      hSolidShape.lineTo(0.25, 0.15); hSolidShape.lineTo(-0.25, 0.15);
+      hSolidShape.lineTo(-0.25, 0.6); hSolidShape.lineTo(-0.55, 0.6);
+      hSolidShape.lineTo(-0.55, -0.6);
+
+      const hSolidGeo = new THREE.ExtrudeGeometry(hSolidShape, letterSettings);
+      const hSolidMesh = new THREE.Mesh(hSolidGeo, opaqueMat);
+      hSolidMesh.rotation.x = -Math.PI / 2; // FIXED: Extrude UPWARDS (+Y)
+      hSolidMesh.position.y = 0.024; // Same base as glass
+      // Result: Glass top is at 0.025 + 0.08 = 0.105
+      // Letter top is at 0.025 + 0.06 = 0.085
+      // Letter is sunken by 0.02!
+      group.add(hSolidMesh);
+
+
+      // --- SIDE B: TAILS (T) ---
+
+      // 1. The Glass Face (Circle MINUS T)
+      const tGlassShape = new THREE.Shape();
+      tGlassShape.copy(circleShape);
+      tGlassShape.holes.push(tPath);
+
+      const tGlassGeo = new THREE.ExtrudeGeometry(tGlassShape, glassSettings);
+      const tGlassMesh = new THREE.Mesh(tGlassGeo, glassMat);
+      tGlassMesh.rotation.x = Math.PI / 2; // FIXED: Extrude DOWNWARDS (-Y)
+      tGlassMesh.position.y = -0.025;
+      group.add(tGlassMesh);
+
+      // 2. The Opaque Letter (Solid T)
+      const tSolidShape = new THREE.Shape();
+      tSolidShape.moveTo(-0.6, 0.6); tSolidShape.lineTo(0.6, 0.6);
+      tSolidShape.lineTo(0.6, 0.3); tSolidShape.lineTo(0.175, 0.3);
+      tSolidShape.lineTo(0.175, -0.6); tSolidShape.lineTo(-0.175, -0.6);
+      tSolidShape.lineTo(-0.175, 0.3); tSolidShape.lineTo(-0.6, 0.3);
+      tSolidShape.lineTo(-0.6, 0.6);
+
+      const tSolidGeo = new THREE.ExtrudeGeometry(tSolidShape, letterSettings);
+      const tSolidMesh = new THREE.Mesh(tSolidGeo, opaqueMat);
+      tSolidMesh.rotation.x = Math.PI / 2; // FIXED: Extrude DOWNWARDS (-Y)
+      tSolidMesh.position.y = -0.024;
+      group.add(tSolidMesh);
+
+
+      // Rim (Dark Navy)
+      const rimGeo = new THREE.TorusGeometry(1.49, 0.04, 16, 100);
+      const rimMesh = new THREE.Mesh(rimGeo, opaqueMat);
+      rimMesh.rotation.x = Math.PI / 2;
+      group.add(rimMesh);
+
+      coinMesh = group;
+      scene.add(coinMesh);
+
+      // --- PHYSICS BODY ---
+      const cylinderShape = new CANNON.Cylinder(1.5, 1.5, 0.25, 20);
+      const q = new CANNON.Quaternion();
+      q.setFromAxisAngle(new CANNON.Vec3(1,0,0),-Math.PI/2);
+      cylinderShape.transformAllPoints(new CANNON.Vec3(0,0,0),q);
+
+      coinBody = new CANNON.Body({ mass: 5, material: coinMat });
+      coinBody.addShape(cylinderShape);
+      coinBody.position.set(0, 5, 0);
+      coinBody.angularDamping = 0.3;
+      coinBody.linearDamping = 0.3;
+      world.addBody(coinBody);
+
+      // Shadow Plane
+      const planeGeo = new THREE.PlaneGeometry(50, 50);
+      const planeMat = new THREE.ShadowMaterial({ opacity: 0.4 });
+      const planeMesh = new THREE.Mesh(planeGeo, planeMat);
+      planeMesh.rotation.x = -Math.PI / 2;
+      planeMesh.receiveShadow = true;
+      scene.add(planeMesh);
+
+      window.addEventListener('resize', onWindowResize, false);
+      if(window.CoinChannel) window.CoinChannel.postMessage("READY");
+    }
+
+    // --- ACTIONS ---
+    window.throwCoin = function() {
+      isFlipping = true;
+      coinBody.position.set(0, 4, 0);
+      coinBody.velocity.set(0, 0, 0);
+      coinBody.angularVelocity.set(0, 0, 0);
+      coinBody.quaternion.setFromAxisAngle(new CANNON.Vec3(1,0,0), Math.PI/2);
+
+      const forceUp = 18 + Math.random() * 5;
+      coinBody.applyImpulse(new CANNON.Vec3(0, forceUp, 0), new CANNON.Vec3(0, 0, 0));
+
+      const spinX = 15 + Math.random() * 10;
+      const spinY = 5 + Math.random() * 5;
+      coinBody.angularVelocity.set(spinX, spinY, 0);
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+      world.step(1 / 60);
+
+      coinMesh.position.copy(coinBody.position);
+      coinMesh.quaternion.copy(coinBody.quaternion);
+      renderer.render(scene, camera);
+
+      if (isFlipping && coinBody.velocity.length() < 0.05 && coinBody.angularVelocity.length() < 0.05) {
+        if(coinBody.position.y < 2.0) {
+          isFlipping = false;
+          determineSide();
+        }
+      }
+    }
+
+    function determineSide() {
+      const localUp = new THREE.Vector3(0, 1, 0);
+      const worldUp = new THREE.Vector3(0, 1, 0);
+      localUp.applyQuaternion(coinMesh.quaternion);
+
+      const dot = localUp.dot(worldUp);
+
+      let result = "EDGE";
+      if (dot > 0.5) result = "HEADS";
+      if (dot < -0.5) result = "TAILS";
+
+      if(window.CoinChannel) window.CoinChannel.postMessage(result);
+    }
+
+    function createWall(x, y, z, w, h, d) {
+      const shape = new CANNON.Box(new CANNON.Vec3(w/2, h/2, d/2));
+      const body = new CANNON.Body({ mass: 0 });
+      body.addShape(shape);
+      body.position.set(x, y, z);
+      world.addBody(body);
+    }
+
+    function onWindowResize() {
+      // 1. Get dimensions, fallback to 1 pixel if they are 0 to prevent NaN errors
+      const width = window.innerWidth || 1;
+      const height = window.innerHeight || 1;
+
+      // 2. Update camera
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+
+      // 3. Update renderer
+      renderer.setSize(width, height);
+    }
+</script>
+</body>
+</html>
