@@ -48,6 +48,10 @@ class _AnimatedButtonsScreenState extends State<AnimatedButtonsScreen> {
       size: AdSize.banner, // Standard 320x50 banner
       listener: BannerAdListener(
         onAdLoaded: (ad) {
+          if (!mounted) {
+            ad.dispose();
+            return;
+          }
           setState(() {
             _isAdLoaded = true;
           });
@@ -79,17 +83,18 @@ class _AnimatedButtonsScreenState extends State<AnimatedButtonsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    double screenHeight = MediaQuery.of(context).size.height;
-    double screenPaddingTop = MediaQuery.of(context).padding.top;
-    double screenPaddingBottom = MediaQuery.of(context).padding.bottom;
+    final double screenHeight = MediaQuery.sizeOf(context).height;
+    final EdgeInsets screenPadding = MediaQuery.paddingOf(context);
     // Dynamically calculate the ad height to subtract from the safe area
-    double adHeight = _isAdLoaded ? _bannerAd!.size.height.toDouble() : 0;
+    final double adHeight = _isAdLoaded ? _bannerAd!.size.height.toDouble() : 0;
 
-    double safeHeight = screenHeight -
-        screenPaddingTop -
-        screenPaddingBottom -
+    final double safeHeight = screenHeight -
+        screenPadding.top -
+        screenPadding.bottom -
         _separatorHeight -
         adHeight; // Subtract ad height so buttons fit perfectly
+    final double expandedViewportHeight =
+        (safeHeight + _separatorHeight) * 0.9;
 
     // Duration for the expansion/contraction
     const Duration animDuration = Duration(milliseconds: 250);
@@ -97,12 +102,14 @@ class _AnimatedButtonsScreenState extends State<AnimatedButtonsScreen> {
     Widget dice = RealPhysicsDiceScreen(
       showButton: _expandedIndex == 2,
       isExpanded: _expandedIndex == 1,
+      viewportHeight: expandedViewportHeight,
       key: _diceKey,
     );
 
     Widget coin = Coin3DScreen(
       showButton: _expandedIndex == 1,
       isExpanded: _expandedIndex == 2,
+      viewportHeight: expandedViewportHeight,
       key: _coinKey,
     );
 

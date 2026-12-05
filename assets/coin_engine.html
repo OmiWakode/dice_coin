@@ -11,13 +11,87 @@
 <script>
     let scene, camera, renderer, world, coinBody, floorBody, coinMesh;
     let isFlipping = false;
+    let isPaused = false;
+    let rafId = null;
+    let lastFrameTimeMs = 0;
+    let settleFrames = 0;
     let stepMaxImpactSpeed = 0;
     let lastImpactTimeMs = 0;
     const MIN_IMPACT_SPEED = 0.9;
     const IMPACT_COOLDOWN_MS = 28;
+    const MAX_PIXEL_RATIO = 2;
+    const TRANSMISSION_SCALE = 0.25;
+    const FIXED_TIME_STEP = 1 / 60;
+    const SETTLE_SPEED_SQ = 0.0001;
+    const MAX_SETTLE_FRAMES = 45;
 
     init();
-    animate();
+    startLoop();
+
+    function syncBodyInterpolation(body) {
+      body.previousPosition.copy(body.position);
+      body.interpolatedPosition.copy(body.position);
+      body.previousQuaternion.copy(body.quaternion);
+      body.interpolatedQuaternion.copy(body.quaternion);
+    }
+
+    function startLoop() {
+      if (isPaused || document.hidden || rafId !== null) return;
+      lastFrameTimeMs = 0;
+      rafId = requestAnimationFrame(animate);
+    }
+
+    function stopLoop() {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      lastFrameTimeMs = 0;
+    }
+
+    function renderFrame() {
+      if (isPaused || document.hidden || !renderer || !scene || !camera) return;
+      if (coinMesh && coinBody) {
+        coinMesh.position.copy(coinBody.position);
+        coinMesh.quaternion.copy(coinBody.quaternion);
+      }
+      renderer.render(scene, camera);
+    }
+
+    window.setPaused = function(paused) {
+      const nextPaused = Boolean(paused);
+      if (isPaused === nextPaused) return;
+      isPaused = nextPaused;
+      if (isPaused) {
+        stopLoop();
+      } else if (!document.hidden) {
+        const needsSimulation = isFlipping || coinBody.position.y >= 2.0 ||
+          coinBody.velocity.lengthSquared() >= SETTLE_SPEED_SQ ||
+          coinBody.angularVelocity.lengthSquared() >= SETTLE_SPEED_SQ;
+        if (needsSimulation) {
+          startLoop();
+        } else {
+          renderFrame();
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', function() {
+      if (document.hidden) {
+        stopLoop();
+      } else if (!isPaused) {
+        const needsSimulation = isFlipping || (coinBody && (
+          coinBody.position.y >= 2.0 ||
+          coinBody.velocity.lengthSquared() >= SETTLE_SPEED_SQ ||
+          coinBody.angularVelocity.lengthSquared() >= SETTLE_SPEED_SQ
+        ));
+        if (needsSimulation) {
+          startLoop();
+        } else {
+          renderFrame();
+        }
+      }
+    });
 
     function init() {
       scene = new THREE.Scene();
@@ -33,18 +107,17 @@
       // Angled light to highlight the indentation walls
       const dirLight = new THREE.DirectionalLight(0xffffff, 1.8 * Math.PI);
       dirLight.position.set(6, 15, 6);
-      dirLight.castShadow = true;
       scene.add(dirLight);
 
       const backLight = new THREE.PointLight(0x4488ff, 2.0 * Math.PI, 0, 0);
       backLight.position.set(0, -5, -5);
       scene.add(backLight);
 
-      renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+      renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'high-performance' });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
       renderer.setSize(window.innerWidth, window.innerHeight);
-      renderer.shadowMap.enabled = true;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
-      renderer.setPixelRatio(window.devicePixelRatio);
+      renderer.transmissionResolutionScale = TRANSMISSION_SCALE;
       document.body.appendChild(renderer.domElement);
 
       // --- PHYSICS ---
@@ -95,7 +168,7 @@
       });
 
       // LAYER 1: The Core (Solid Center Slab)
-      const coreGeo = new THREE.CylinderGeometry(1.48, 1.48, 0.05, 64);
+      const coreGeo = new THREE.CylinderGeometry(1.48, 1.48, 0.05, 48);
       const coreMesh = new THREE.Mesh(coreGeo, opaqueMat);
       group.add(coreMesh);
 
@@ -192,7 +265,7 @@
 
 
       // Rim (Dark Navy)
-      const rimGeo = new THREE.TorusGeometry(1.49, 0.04, 16, 100);
+      const rimGeo = new THREE.TorusGeometry(1.49, 0.04, 12, 64);
       const rimMesh = new THREE.Mesh(rimGeo, opaqueMat);
       rimMesh.rotation.x = Math.PI / 2;
       group.add(rimMesh);
@@ -207,6 +280,7 @@
       coinBody = new CANNON.Body({ mass: 5, material: coinMat });
       coinBody.addShape(cylinderShape);
       coinBody.position.set(0, 5, 0);
+      syncBodyInterpolation(coinBody);
       coinBody.angularDamping = 0.3;
       coinBody.linearDamping = 0.3;
       coinBody.addEventListener('collide', (event) => {
@@ -218,14 +292,6 @@
       });
       world.addBody(coinBody);
 
-      // Shadow Plane
-      const planeGeo = new THREE.PlaneGeometry(50, 50);
-      const planeMat = new THREE.ShadowMaterial({ opacity: 0.4 });
-      const planeMesh = new THREE.Mesh(planeGeo, planeMat);
-      planeMesh.rotation.x = -Math.PI / 2;
-      planeMesh.receiveShadow = true;
-      scene.add(planeMesh);
-
       window.addEventListener('resize', onWindowResize, false);
       if(window.CoinChannel) window.CoinChannel.postMessage("READY");
     }
@@ -233,12 +299,14 @@
     // --- ACTIONS ---
     window.throwCoin = function() {
       isFlipping = true;
+      settleFrames = 0;
       stepMaxImpactSpeed = 0;
       lastImpactTimeMs = 0;
       coinBody.position.set(0, 4, 0);
       coinBody.velocity.set(0, 0, 0);
       coinBody.angularVelocity.set(0, 0, 0);
       coinBody.quaternion.setFromAxisAngle(new CANNON.Vec3(1,0,0), Math.PI/2);
+      syncBodyInterpolation(coinBody);
 
       const forceUp = 18 + Math.random() * 5;
       coinBody.applyImpulse(new CANNON.Vec3(0, forceUp, 0), new CANNON.Vec3(0, 0, 0));
@@ -246,33 +314,71 @@
       const spinX = 15 + Math.random() * 10;
       const spinY = 5 + Math.random() * 5;
       coinBody.angularVelocity.set(spinX, spinY, 0);
+      startLoop();
     }
 
-    function animate() {
-      requestAnimationFrame(animate);
+    function animate(now) {
+      if (isPaused || document.hidden) {
+        rafId = null;
+        lastFrameTimeMs = 0;
+        return;
+      }
+
+      const frameNow = typeof now === 'number' ? now : performance.now();
+      const dt = lastFrameTimeMs > 0
+        ? Math.min(Math.max((frameNow - lastFrameTimeMs) / 1000, 0.001), 0.05)
+        : FIXED_TIME_STEP;
+      lastFrameTimeMs = frameNow;
+
       stepMaxImpactSpeed = 0;
-      world.step(1 / 60);
+      world.step(FIXED_TIME_STEP, dt, 3);
 
       if (isFlipping && stepMaxImpactSpeed >= MIN_IMPACT_SPEED) {
-        const now = performance.now();
-        if (now - lastImpactTimeMs >= IMPACT_COOLDOWN_MS) {
-          lastImpactTimeMs = now;
+        const impactNow = performance.now();
+        if (impactNow - lastImpactTimeMs >= IMPACT_COOLDOWN_MS) {
+          lastImpactTimeMs = impactNow;
           if (window.CoinChannel) {
             window.CoinChannel.postMessage("IMPACT:" + stepMaxImpactSpeed.toFixed(2));
           }
         }
       }
 
-      coinMesh.position.copy(coinBody.position);
-      coinMesh.quaternion.copy(coinBody.quaternion);
-      renderer.render(scene, camera);
-
       if (isFlipping && coinBody.velocity.length() < 0.05 && coinBody.angularVelocity.length() < 0.05) {
         if(coinBody.position.y < 2.0) {
           isFlipping = false;
+          settleFrames = 0;
+          coinMesh.position.copy(coinBody.interpolatedPosition);
+          coinMesh.quaternion.copy(coinBody.interpolatedQuaternion);
           determineSide();
         }
       }
+
+      let shouldSleep = false;
+      if (!isFlipping && coinBody.position.y < 2.0) {
+        const linSq = coinBody.velocity.lengthSquared();
+        const angSq = coinBody.angularVelocity.lengthSquared();
+        settleFrames++;
+        if ((linSq < SETTLE_SPEED_SQ && angSq < SETTLE_SPEED_SQ) || settleFrames >= MAX_SETTLE_FRAMES) {
+          coinBody.velocity.set(0, 0, 0);
+          coinBody.angularVelocity.set(0, 0, 0);
+          syncBodyInterpolation(coinBody);
+          shouldSleep = true;
+        }
+      } else {
+        settleFrames = 0;
+      }
+
+      coinMesh.position.copy(shouldSleep ? coinBody.position : coinBody.interpolatedPosition);
+      coinMesh.quaternion.copy(shouldSleep ? coinBody.quaternion : coinBody.interpolatedQuaternion);
+      renderer.render(scene, camera);
+
+      if (shouldSleep) {
+        rafId = null;
+        lastFrameTimeMs = 0;
+        return;
+      }
+
+      rafId = requestAnimationFrame(animate);
     }
 
     function determineSide() {
@@ -299,15 +405,19 @@
 
     function onWindowResize() {
       // 1. Get dimensions, fallback to 1 pixel if they are 0 to prevent NaN errors
-      const width = window.innerWidth || 1;
-      const height = window.innerHeight || 1;
+      const width = Math.max(1, window.innerWidth || 1);
+      const height = Math.max(1, window.innerHeight || 1);
 
       // 2. Update camera
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
 
       // 3. Update renderer
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
       renderer.setSize(width, height);
+      if (rafId === null) {
+        renderFrame();
+      }
     }
 </script>
 </body>
