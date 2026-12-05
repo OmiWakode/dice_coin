@@ -1,40 +1,38 @@
-import 'dart:io';
-
+import 'package:dice_coin/helpers/ad_helper.dart';
 import 'package:dice_coin/pages/coin_3d.dart';
 import 'package:dice_coin/pages/dice_3d.dart';
-import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
+import 'package:material_ui/material_ui.dart';
 
 void main() {
   // Required for plugins to initialize before runApp
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Initialize AdMob
-  MobileAds.instance.initialize();
+  // Initialize AdMob on supported mobile platforms
+  if (AdHelper.isSupported) {
+    MobileAds.instance.initialize();
+  }
 
-  runApp(MaterialApp(home: AnimatedButtonsScreen()));
+  runApp(const MaterialApp(home: AnimatedButtonsScreen()));
 }
 
 class AnimatedButtonsScreen extends StatefulWidget {
+  const AnimatedButtonsScreen({super.key});
+
   @override
-  _AnimatedButtonsScreenState createState() => _AnimatedButtonsScreenState();
+  State<AnimatedButtonsScreen> createState() => _AnimatedButtonsScreenState();
 }
 
 class _AnimatedButtonsScreenState extends State<AnimatedButtonsScreen> {
   // 0 = Both half, 1 = Button 1 full, 2 = Button 2 full
   int _expandedIndex = 0;
-  GlobalKey _diceKey = GlobalKey();
-  GlobalKey _coinKey = GlobalKey();
+  final GlobalKey _diceKey = GlobalKey();
+  final GlobalKey _coinKey = GlobalKey();
   final double _separatorHeight = 1;
 
   // --- AD VARIABLES ---
   BannerAd? _bannerAd;
   bool _isAdLoaded = false;
-
-  // Google's official Test Ad Unit IDs for Banners
-  final String _adUnitId = Platform.isAndroid
-      ? 'ca-app-pub-8894765085338482/8178060530'
-      : 'ca-app-pub-3940256099942544/2934735716';
 
   @override
   void initState() {
@@ -43,8 +41,9 @@ class _AnimatedButtonsScreenState extends State<AnimatedButtonsScreen> {
   }
 
   void _loadAd() {
+    if (!AdHelper.isSupported) return;
     _bannerAd = BannerAd(
-      adUnitId: _adUnitId,
+      adUnitId: AdHelper.bannerAdUnitId,
       request: const AdRequest(),
       size: AdSize.banner, // Standard 320x50 banner
       listener: BannerAdListener(
@@ -70,8 +69,11 @@ class _AnimatedButtonsScreenState extends State<AnimatedButtonsScreen> {
   void _toggleExpand(int index) {
     setState(() {
       // If clicking the already expanded button, reset to half-half
-      if (_expandedIndex != 0) _expandedIndex = 0;
-      else _expandedIndex = (_expandedIndex == index) ? 0 : index;
+      if (_expandedIndex != 0) {
+        _expandedIndex = 0;
+      } else {
+        _expandedIndex = (_expandedIndex == index) ? 0 : index;
+      }
     });
   }
 
@@ -118,12 +120,14 @@ class _AnimatedButtonsScreenState extends State<AnimatedButtonsScreen> {
               child: InkWell(
                 onTap: () => _toggleExpand(1),
                 child: IgnorePointer(
-                  child: dice,
                   ignoring: _expandedIndex != 1,
+                  child: dice,
                 ),
               ),
             ),
-            Container(
+            AnimatedContainer(
+              duration: animDuration,
+              curve: Curves.easeInOut,
               width: double.infinity,
               height: _expandedIndex == 0 ? _separatorHeight : 0,
               color: Colors.white12,
@@ -137,8 +141,8 @@ class _AnimatedButtonsScreenState extends State<AnimatedButtonsScreen> {
               child: InkWell(
                 onTap: () => _toggleExpand(2),
                 child: IgnorePointer(
-                  child: coin,
                   ignoring: _expandedIndex != 2,
+                  child: coin,
                 ),
               ),
             ),
