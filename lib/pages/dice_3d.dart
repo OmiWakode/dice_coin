@@ -1,20 +1,21 @@
 import 'dart:convert'; // For base64Encode
-import 'package:flutter/material.dart';
+import 'package:dice_coin/helpers/haptic_helper.dart';
 import 'package:flutter/services.dart'; // For rootBundle
+import 'package:material_ui/material_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 class RealPhysicsDiceScreen extends StatefulWidget {
   final bool isExpanded;
   final bool showButton;
 
-  RealPhysicsDiceScreen({
+  const RealPhysicsDiceScreen({
     super.key,
     required this.isExpanded,
     required this.showButton,
   });
 
   @override
-  _RealPhysicsDiceScreenState createState() => _RealPhysicsDiceScreenState();
+  State<RealPhysicsDiceScreen> createState() => _RealPhysicsDiceScreenState();
 }
 
 class _RealPhysicsDiceScreenState extends State<RealPhysicsDiceScreen> {
@@ -33,16 +34,23 @@ class _RealPhysicsDiceScreenState extends State<RealPhysicsDiceScreen> {
       ..addJavaScriptChannel(
         'DiceChannel',
         onMessageReceived: (JavaScriptMessage message) {
+          if (!mounted) return;
           if (message.message == "READY") {
             // 4. The HTML is ready, now we inject the model
             _injectDiceModel();
+          } else if (HapticHelper.tryHandleImpactMessage(
+            message.message,
+            enabled: widget.isExpanded,
+            maxSpeed: 22.0,
+            surface: HapticSurface.dice,
+          )) {
+            return;
           } else {
             // It's a dice result
             setState(() {
-              _result = "${message.message}";
+              _result = message.message;
               _opacity = 1.0;
             });
-            HapticFeedback.mediumImpact();
           }
         },
       )
@@ -50,6 +58,7 @@ class _RealPhysicsDiceScreenState extends State<RealPhysicsDiceScreen> {
       ..setNavigationDelegate(
         NavigationDelegate(
           onPageFinished: (url) {
+            if (!mounted) return;
             setState(() => _isPageReady = true);
           },
         ),
@@ -72,6 +81,7 @@ class _RealPhysicsDiceScreenState extends State<RealPhysicsDiceScreen> {
 
   void _throwDice() {
     if (_isPageReady) {
+      HapticHelper.prepare(surface: HapticSurface.dice);
       _controller.runJavaScript('throwDice();');
       setState(() {
         _result = "";

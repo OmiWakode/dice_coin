@@ -4,13 +4,17 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
     <style> body { margin: 0; overflow: hidden; background-color: transparent; } canvas { display: block; } </style>
 
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/cannon.js/0.6.2/cannon.min.js"></script>
+    <script src="vendor/three.min.js"></script>
+    <script src="vendor/cannon-es.min.js"></script>
 </head>
 <body>
 <script>
     let scene, camera, renderer, world, coinBody, floorBody, coinMesh;
     let isFlipping = false;
+    let stepMaxImpactSpeed = 0;
+    let lastImpactTimeMs = 0;
+    const MIN_IMPACT_SPEED = 0.9;
+    const IMPACT_COOLDOWN_MS = 28;
 
     init();
     animate();
@@ -23,23 +27,23 @@
       camera.lookAt(0, 0, 0);
 
       // --- LIGHTING ---
-      const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+      const ambientLight = new THREE.AmbientLight(0xffffff, 0.5 * Math.PI);
       scene.add(ambientLight);
 
       // Angled light to highlight the indentation walls
-      const dirLight = new THREE.DirectionalLight(0xffffff, 1.8);
+      const dirLight = new THREE.DirectionalLight(0xffffff, 1.8 * Math.PI);
       dirLight.position.set(6, 15, 6);
       dirLight.castShadow = true;
       scene.add(dirLight);
 
-      const backLight = new THREE.PointLight(0x4488ff, 2.0);
+      const backLight = new THREE.PointLight(0x4488ff, 2.0 * Math.PI, 0, 0);
       backLight.position.set(0, -5, -5);
       scene.add(backLight);
 
       renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
       renderer.setSize(window.innerWidth, window.innerHeight);
       renderer.shadowMap.enabled = true;
-      renderer.outputEncoding = THREE.sRGBEncoding;
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.setPixelRatio(window.devicePixelRatio);
       document.body.appendChild(renderer.domElement);
 
@@ -71,11 +75,13 @@
 
       // 1. Transparent Sapphire Glass
       const glassMat = new THREE.MeshPhysicalMaterial({
-        color: 0x001133,
-        metalness: 0.0,
+        color: 0x0b63b8,
+        metalness: 0.05,
         roughness: 0.1,
-        transmission: 0.85,     // Very clear
-        thickness: 1.0,
+        transmission: 0.65,     // Very clear
+        thickness: 0.5,
+        attenuationColor: new THREE.Color(0x0066cc),
+        attenuationDistance: 0.8,
         envMapIntensity: 2.0,
         clearcoat: 1.0,
         side: THREE.DoubleSide
@@ -195,16 +201,21 @@
       scene.add(coinMesh);
 
       // --- PHYSICS BODY ---
+      // cannon-es Cylinder is already aligned along the Y axis
       const cylinderShape = new CANNON.Cylinder(1.5, 1.5, 0.25, 20);
-      const q = new CANNON.Quaternion();
-      q.setFromAxisAngle(new CANNON.Vec3(1,0,0),-Math.PI/2);
-      cylinderShape.transformAllPoints(new CANNON.Vec3(0,0,0),q);
 
       coinBody = new CANNON.Body({ mass: 5, material: coinMat });
       coinBody.addShape(cylinderShape);
       coinBody.position.set(0, 5, 0);
       coinBody.angularDamping = 0.3;
       coinBody.linearDamping = 0.3;
+      coinBody.addEventListener('collide', (event) => {
+        if (!isFlipping || event.body.mass !== 0) return;
+        const speed = Math.abs(event.contact.getImpactVelocityAlongNormal());
+        if (speed > stepMaxImpactSpeed) {
+          stepMaxImpactSpeed = speed;
+        }
+      });
       world.addBody(coinBody);
 
       // Shadow Plane
@@ -222,6 +233,8 @@
     // --- ACTIONS ---
     window.throwCoin = function() {
       isFlipping = true;
+      stepMaxImpactSpeed = 0;
+      lastImpactTimeMs = 0;
       coinBody.position.set(0, 4, 0);
       coinBody.velocity.set(0, 0, 0);
       coinBody.angularVelocity.set(0, 0, 0);
@@ -237,7 +250,18 @@
 
     function animate() {
       requestAnimationFrame(animate);
+      stepMaxImpactSpeed = 0;
       world.step(1 / 60);
+
+      if (isFlipping && stepMaxImpactSpeed >= MIN_IMPACT_SPEED) {
+        const now = performance.now();
+        if (now - lastImpactTimeMs >= IMPACT_COOLDOWN_MS) {
+          lastImpactTimeMs = now;
+          if (window.CoinChannel) {
+            window.CoinChannel.postMessage("IMPACT:" + stepMaxImpactSpeed.toFixed(2));
+          }
+        }
+      }
 
       coinMesh.position.copy(coinBody.position);
       coinMesh.quaternion.copy(coinBody.quaternion);

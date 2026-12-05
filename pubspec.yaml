@@ -1,5 +1,6 @@
 name: dice_coin
 description: A simple dice and coin application
+publish_to: 'none'
 
 # The following defines the version and build number for your application.
 # A version number is three numbers separated by dots, like 1.2.43
@@ -14,18 +15,21 @@ description: A simple dice and coin application
 version: 2.0.0+2
 
 environment:
-  sdk: ">=2.17.0 <4.0.0"
+  sdk: ^3.14.0
 
 dependencies:
   flutter:
     sdk: flutter
-  webview_flutter: ^4.7.0
-  google_mobile_ads: ^7.0.0
+  webview_flutter: ^4.14.1
+  google_mobile_ads: ^9.2.0
+  material_ui: ^1.12.0
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_launcher_icons:
+  flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.4
+  webview_flutter_platform_interface: ^2.15.1
 
 flutter_launcher_icons:
   android: "launcher_icon"
@@ -49,6 +53,8 @@ flutter:
     - assets/dice.glb
     - assets/dice_engine.html
     - assets/coin_engine.html
+    - assets/vendor/three.min.js
+    - assets/vendor/cannon-es.min.js
 
   fonts:
     - family: Manrope

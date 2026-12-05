@@ -4,15 +4,18 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
     <style> body { margin: 0; overflow: hidden; background-color: transparent; } canvas { display: block; } </style>
 
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/cannon.js/0.6.2/cannon.min.js"></script>
+    <script src="vendor/three.min.js"></script>
+    <script src="vendor/cannon-es.min.js"></script>
 </head>
 <body>
 <script>
     let scene, camera, renderer, world, diceBody, floorBody, diceMesh;
     let isRolling = false;
     let isModelLoaded = false;
+    let stepMaxImpactSpeed = 0;
+    let lastImpactTimeMs = 0;
+    const MIN_IMPACT_SPEED = 0.9;
+    const IMPACT_COOLDOWN_MS = 28;
 
     init();
     animate();
@@ -29,9 +32,9 @@
     camera.lookAt(0, 0, 0); // Look directly down at the center
 
     // --- LIGHTS ---
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6 * Math.PI);
     scene.add(ambientLight);
-    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2 * Math.PI);
     dirLight.position.set(5, 10, 5);
     dirLight.castShadow = true;
     scene.add(dirLight);
@@ -40,7 +43,7 @@
     renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.shadowMap.enabled = true;
-    renderer.outputEncoding = THREE.sRGBEncoding;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
     // 2. IMPORTANT: Handle High-DPI screens (like Pixel/iPhone)
     renderer.setPixelRatio(window.devicePixelRatio);
     document.body.appendChild(renderer.domElement);
@@ -87,6 +90,13 @@
     diceBody = new CANNON.Body({ mass: 1, material: diceMat });
     diceBody.addShape(shape);
     diceBody.position.set(0, 5, 0);
+    diceBody.addEventListener('collide', (event) => {
+      if (!isRolling || event.body.mass !== 0) return;
+      const speed = Math.abs(event.contact.getImpactVelocityAlongNormal());
+      if (speed > stepMaxImpactSpeed) {
+        stepMaxImpactSpeed = speed;
+      }
+    });
     world.addBody(diceBody);
 
     // 4. ADD RESIZE LISTENER
@@ -145,6 +155,8 @@
     window.throwDice = function() {
       if(!isModelLoaded) return;
       isRolling = true;
+      stepMaxImpactSpeed = 0;
+      lastImpactTimeMs = 0;
 
       diceBody.position.set(0, 5, 0);
       diceBody.velocity.set(0, 0, 0);
@@ -160,7 +172,18 @@
 
     function animate() {
       requestAnimationFrame(animate);
+      stepMaxImpactSpeed = 0;
       world.step(1 / 60);
+
+      if (isRolling && stepMaxImpactSpeed >= MIN_IMPACT_SPEED) {
+        const now = performance.now();
+        if (now - lastImpactTimeMs >= IMPACT_COOLDOWN_MS) {
+          lastImpactTimeMs = now;
+          if (window.DiceChannel) {
+            window.DiceChannel.postMessage("IMPACT:" + stepMaxImpactSpeed.toFixed(2));
+          }
+        }
+      }
 
       if (diceMesh && diceBody) {
         diceMesh.position.copy(diceBody.position);

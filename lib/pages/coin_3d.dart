@@ -1,5 +1,5 @@
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart'; // For HapticFeedback
+import 'package:dice_coin/helpers/haptic_helper.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 class Coin3DScreen extends StatefulWidget {
@@ -31,15 +31,22 @@ class _Coin3DScreenState extends State<Coin3DScreen> {
       ..addJavaScriptChannel(
         'CoinChannel',
         onMessageReceived: (JavaScriptMessage message) {
+          if (!mounted) return;
           if (message.message == "READY") {
             setState(() => _isPageReady = true);
+          } else if (HapticHelper.tryHandleImpactMessage(
+            message.message,
+            enabled: widget.isExpanded,
+            maxSpeed: 28.0,
+            surface: HapticSurface.coin,
+          )) {
+            return;
           } else {
             // "HEADS" or "TAILS"
             setState(() {
               _result = message.message;
               _opacity = 1.0;
             });
-            HapticFeedback.heavyImpact(); // Strong haptic for the coin landing
           }
         },
       )
@@ -48,6 +55,7 @@ class _Coin3DScreenState extends State<Coin3DScreen> {
 
   void _flipCoin() {
     if (_isPageReady) {
+      HapticHelper.prepare(surface: HapticSurface.coin);
       _controller.runJavaScript('throwCoin();');
       setState(() {
         _result = "";
@@ -70,11 +78,11 @@ class _Coin3DScreenState extends State<Coin3DScreen> {
                   fit: BoxFit.contain,
                   child: AnimatedOpacity(
                     curve: Curves.easeIn,
-                    opacity: 1.0,
+                    opacity: _opacity,
                     duration: const Duration(milliseconds: 100),
                     child: Text(
                       widget.isExpanded ? _result : 'COIN',
-                      style: TextStyle(
+                      style: const TextStyle(
                         fontWeight: FontWeight.w800,
                         color: Colors.white12,
                         letterSpacing: -0.8,
@@ -84,7 +92,7 @@ class _Coin3DScreenState extends State<Coin3DScreen> {
                   ),
                 ),
               ),
-              Container(
+              SizedBox(
                 width: double.infinity,
                 child: WebViewWidget(controller: _controller),
               ),
