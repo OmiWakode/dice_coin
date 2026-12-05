@@ -9,6 +9,8 @@ import android.os.VibratorManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -17,8 +19,24 @@ class MainActivity : FlutterActivity() {
         private const val HAPTICS_CHANNEL = "cheeseball.dice_coin/haptics"
     }
 
-    private var cachedSupportedPrimitives: Set<Int>? = null
-    private var cachedHeavyClickSupported: Boolean? = null
+    private val hapticExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "dice-coin-haptics").apply { isDaemon = true }
+    }
+
+    @Volatile private var cachedVibrator: Vibrator? = null
+    @Volatile private var vibratorResolved: Boolean = false
+    @Volatile private var cachedHasVibrator: Boolean? = null
+    @Volatile private var cachedHasAmplitudeControl: Boolean? = null
+    @Volatile private var cachedSupportedPrimitives: Set<Int>? = null
+    @Volatile private var cachedHeavyClickSupported: Boolean? = null
+
+    private val touchUsageAttributes: VibrationAttributes? by lazy {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH)
+        } else {
+            null
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -29,34 +47,47 @@ class MainActivity : FlutterActivity() {
             val kind = call.argument<String>("kind") ?: "dice"
             when (call.method) {
                 "prepare" -> {
-                    getVibrator()?.let { warmHapticCapabilities(it) }
+                    hapticExecutor.execute {
+                        getVibrator()?.let { warmHapticCapabilities(it) }
+                    }
                     result.success(true)
                 }
                 "impact" -> {
                     val rawIntensity = call.argument<Number>("intensity")?.toDouble() ?: 0.5
-                    result.success(triggerImpact(rawIntensity.coerceIn(0.05, 1.0), kind))
+                    val clamped = rawIntensity.coerceIn(0.05, 1.0)
+                    val vibrator = getVibrator()
+                    if (vibrator == null || !hasVibratorCached(vibrator)) {
+                        result.success(false)
+                    } else {
+                        result.success(true)
+                        hapticExecutor.execute {
+                            dispatchImpact(vibrator, clamped, kind)
+                        }
+                    }
                 }
                 else -> result.notImplemented()
             }
         }
     }
 
+    override fun onDestroy() {
+        hapticExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
     private fun warmHapticCapabilities(vibrator: Vibrator) {
+        hasVibratorCached(vibrator)
+        hasAmplitudeControlCached(vibrator)
         getSupportedPrimitives(vibrator)
         isHeavyClickSupported(vibrator)
     }
 
-    private fun triggerImpact(intensity: Double, kind: String): Boolean {
-        val vibrator = getVibrator() ?: return false
-        if (!vibrator.hasVibrator()) return false
-
-        return try {
+    private fun dispatchImpact(vibrator: Vibrator, intensity: Double, kind: String) {
+        try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val effect = buildImpactEffect(vibrator, intensity, kind) ?: return false
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    val attrs = VibrationAttributes.createForUsage(
-                        VibrationAttributes.USAGE_TOUCH,
-                    )
+                val effect = buildImpactEffect(vibrator, intensity, kind) ?: return
+                val attrs = touchUsageAttributes
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && attrs != null) {
                     vibrator.vibrate(effect, attrs)
                 } else {
                     vibrator.vibrate(effect)
@@ -65,9 +96,8 @@ class MainActivity : FlutterActivity() {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(10L + (intensity * 8.0).roundToLong())
             }
-            true
         } catch (_: SecurityException) {
-            false
+            // Ignore if vibration permission is revoked at runtime.
         }
     }
 
@@ -110,12 +140,27 @@ class MainActivity : FlutterActivity() {
         }
 
         val durationMs = 11L + (intensity * 9.0).roundToLong()
-        return if (vibrator.hasAmplitudeControl()) {
+        return if (hasAmplitudeControlCached(vibrator)) {
             val amplitude = (140 + (intensity * 115.0).roundToInt()).coerceIn(1, 255)
             VibrationEffect.createOneShot(durationMs, amplitude)
         } else {
             VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE)
         }
+    }
+
+    private fun hasVibratorCached(vibrator: Vibrator): Boolean {
+        cachedHasVibrator?.let { return it }
+        val supported = vibrator.hasVibrator()
+        cachedHasVibrator = supported
+        return supported
+    }
+
+    private fun hasAmplitudeControlCached(vibrator: Vibrator): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        cachedHasAmplitudeControl?.let { return it }
+        val supported = vibrator.hasAmplitudeControl()
+        cachedHasAmplitudeControl = supported
+        return supported
     }
 
     private fun selectSupportedPrimitive(
@@ -165,12 +210,16 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun getVibrator(): Vibrator? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (vibratorResolved) return cachedVibrator
+        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val manager = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
             manager?.defaultVibrator
         } else {
             @Suppress("DEPRECATION")
             getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
         }
+        cachedVibrator = vibrator
+        vibratorResolved = true
+        return vibrator
     }
 }

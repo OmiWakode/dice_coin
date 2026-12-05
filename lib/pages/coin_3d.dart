@@ -1,15 +1,18 @@
 import 'package:dice_coin/helpers/haptic_helper.dart';
+import 'package:dice_coin/widgets/physics_engine_panel.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 class Coin3DScreen extends StatefulWidget {
   final bool isExpanded;
   final bool showButton;
+  final double? viewportHeight;
 
   const Coin3DScreen({
     super.key,
     required this.isExpanded,
     required this.showButton,
+    this.viewportHeight,
   });
 
   @override
@@ -34,6 +37,7 @@ class _Coin3DScreenState extends State<Coin3DScreen> {
           if (!mounted) return;
           if (message.message == "READY") {
             setState(() => _isPageReady = true);
+            _syncPausedState();
           } else if (HapticHelper.tryHandleImpactMessage(
             message.message,
             enabled: widget.isExpanded,
@@ -53,6 +57,19 @@ class _Coin3DScreenState extends State<Coin3DScreen> {
       ..loadFlutterAsset('assets/coin_engine.html');
   }
 
+  @override
+  void didUpdateWidget(covariant Coin3DScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.showButton != widget.showButton) {
+      _syncPausedState();
+    }
+  }
+
+  void _syncPausedState() {
+    if (!_isPageReady) return;
+    _controller.runJavaScript('window.setPaused?.(${widget.showButton});');
+  }
+
   void _flipCoin() {
     if (_isPageReady) {
       HapticHelper.prepare(surface: HapticSurface.coin);
@@ -66,64 +83,15 @@ class _Coin3DScreenState extends State<Coin3DScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Expanded(
-          child: Stack(
-            children: [
-              SizedBox(
-                width: double.infinity,
-                height: double.infinity,
-                child: FittedBox(
-                  fit: BoxFit.contain,
-                  child: AnimatedOpacity(
-                    curve: Curves.easeIn,
-                    opacity: _opacity,
-                    duration: const Duration(milliseconds: 100),
-                    child: Text(
-                      widget.isExpanded ? _result : 'COIN',
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w800,
-                        color: Colors.white12,
-                        letterSpacing: -0.8,
-                        fontFamily: 'Manrope',
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              SizedBox(
-                width: double.infinity,
-                child: WebViewWidget(controller: _controller),
-              ),
-              if (widget.isExpanded)
-                Positioned.fill(
-                    child: GestureDetector(
-                  onTap: _flipCoin,
-                )),
-              if (widget.showButton)
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Expanded(
-                      child: Container(
-                        color: Colors.black,
-                        child: Container(
-                          height: MediaQuery.of(context).size.height / 12,
-                          color: Colors.white24,
-                          child: Icon(
-                            Icons.arrow_drop_up_rounded,
-                            size: 72,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-            ],
-          ),
-        ),
-      ],
+    return PhysicsEnginePanel(
+      controller: _controller,
+      isExpanded: widget.isExpanded,
+      showButton: widget.showButton,
+      opacity: _opacity,
+      displayText: widget.isExpanded ? _result : 'COIN',
+      collapseIcon: Icons.arrow_drop_up_rounded,
+      onTap: _flipCoin,
+      viewportHeight: widget.viewportHeight,
     );
   }
 }

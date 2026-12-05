@@ -222,6 +222,20 @@ void main() {
       containsAll(<String>['assets/dice_engine.html', 'assets/coin_engine.html']),
     );
 
+    final diceController = fakeWebViewPlatform.controllers[0];
+    final coinController = fakeWebViewPlatform.controllers[1];
+    diceController.navigationDelegate!.onPageFinished?.call('assets/dice_engine.html');
+    coinController.channels['CoinChannel']!.onMessageReceived(
+      const JavaScriptMessage(message: 'READY'),
+    );
+    await tester.pump();
+
+    final initialHeights = tester
+        .widgetList<OverflowBox>(find.byType(OverflowBox))
+        .map((box) => box.maxHeight)
+        .toList();
+    expect(initialHeights.length, 2);
+
     // Tap top (DICE) InkWell to expand DICE and show collapse arrow on COIN
     await tester.tap(
       find.ancestor(
@@ -233,6 +247,11 @@ void main() {
 
     expect(find.byIcon(Icons.arrow_drop_up_rounded), findsOneWidget);
     expect(find.byIcon(Icons.arrow_drop_down_rounded), findsNothing);
+    expect(coinController.executedJavaScript, contains('window.setPaused?.(true);'));
+    expect(
+      tester.widgetList<OverflowBox>(find.byType(OverflowBox)).map((b) => b.maxHeight).toList(),
+      initialHeights,
+    );
 
     // Tap collapsed COIN InkWell to return to 50/50 split
     await tester.tap(
@@ -243,9 +262,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-      expect(find.byIcon(Icons.arrow_drop_up_rounded), findsNothing);
-      expect(find.text('DICE'), findsOneWidget);
-      expect(find.text('COIN'), findsOneWidget);
+    expect(find.byIcon(Icons.arrow_drop_up_rounded), findsNothing);
+    expect(find.text('DICE'), findsOneWidget);
+    expect(find.text('COIN'), findsOneWidget);
+    expect(coinController.executedJavaScript.last, 'window.setPaused?.(false);');
     },
   );
 

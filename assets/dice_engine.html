@@ -12,13 +12,89 @@
     let scene, camera, renderer, world, diceBody, floorBody, diceMesh;
     let isRolling = false;
     let isModelLoaded = false;
+    let isPaused = false;
+    let rafId = null;
+    let lastFrameTimeMs = 0;
+    let settleFrames = 0;
     let stepMaxImpactSpeed = 0;
     let lastImpactTimeMs = 0;
     const MIN_IMPACT_SPEED = 0.9;
     const IMPACT_COOLDOWN_MS = 28;
+    const MAX_PIXEL_RATIO = 2;
+    const TRANSMISSION_SCALE = 0.25;
+    const FIXED_TIME_STEP = 1 / 60;
+    const SETTLE_SPEED_SQ = 0.0001;
+    const MAX_SETTLE_FRAMES = 45;
 
     init();
-    animate();
+    startLoop();
+
+    function syncBodyInterpolation(body) {
+      body.previousPosition.copy(body.position);
+      body.interpolatedPosition.copy(body.position);
+      body.previousQuaternion.copy(body.quaternion);
+      body.interpolatedQuaternion.copy(body.quaternion);
+    }
+
+    function startLoop() {
+      if (isPaused || document.hidden || rafId !== null) return;
+      lastFrameTimeMs = 0;
+      rafId = requestAnimationFrame(animate);
+    }
+
+    function stopLoop() {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      lastFrameTimeMs = 0;
+    }
+
+    function renderFrame() {
+      if (isPaused || document.hidden || !renderer || !scene || !camera) return;
+      if (diceMesh && diceBody) {
+        diceMesh.position.copy(diceBody.position);
+        diceMesh.quaternion.copy(diceBody.quaternion);
+      }
+      if (diceMesh) {
+        renderer.render(scene, camera);
+      }
+    }
+
+    window.setPaused = function(paused) {
+      const nextPaused = Boolean(paused);
+      if (isPaused === nextPaused) return;
+      isPaused = nextPaused;
+      if (isPaused) {
+        stopLoop();
+      } else if (!document.hidden) {
+        const needsSimulation = isRolling || diceBody.position.y >= 1.0 ||
+          diceBody.velocity.lengthSquared() >= SETTLE_SPEED_SQ ||
+          diceBody.angularVelocity.lengthSquared() >= SETTLE_SPEED_SQ;
+        if (needsSimulation) {
+          startLoop();
+        } else {
+          renderFrame();
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', function() {
+      if (document.hidden) {
+        stopLoop();
+      } else if (!isPaused) {
+        const needsSimulation = isRolling || (diceBody && (
+          diceBody.position.y >= 1.0 ||
+          diceBody.velocity.lengthSquared() >= SETTLE_SPEED_SQ ||
+          diceBody.angularVelocity.lengthSquared() >= SETTLE_SPEED_SQ
+        ));
+        if (needsSimulation) {
+          startLoop();
+        } else {
+          renderFrame();
+        }
+      }
+    });
 
     function init() {
     // --- SCENE ---
@@ -37,15 +113,22 @@
     const dirLight = new THREE.DirectionalLight(0xffffff, 1.2 * Math.PI);
     dirLight.position.set(5, 10, 5);
     dirLight.castShadow = true;
+    dirLight.shadow.mapSize.set(512, 512);
+    dirLight.shadow.camera.left = -6;
+    dirLight.shadow.camera.right = 6;
+    dirLight.shadow.camera.top = 7;
+    dirLight.shadow.camera.bottom = -7;
+    dirLight.shadow.camera.near = 1;
+    dirLight.shadow.camera.far = 25;
     scene.add(dirLight);
 
     // --- RENDERER ---
-    renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+    renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.shadowMap.enabled = true;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    // 2. IMPORTANT: Handle High-DPI screens (like Pixel/iPhone)
-    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.transmissionResolutionScale = TRANSMISSION_SCALE;
     document.body.appendChild(renderer.domElement);
 
     // --- PHYSICS ---
@@ -90,6 +173,7 @@
     diceBody = new CANNON.Body({ mass: 1, material: diceMat });
     diceBody.addShape(shape);
     diceBody.position.set(0, 5, 0);
+    syncBodyInterpolation(diceBody);
     diceBody.addEventListener('collide', (event) => {
       if (!isRolling || event.body.mass !== 0) return;
       const speed = Math.abs(event.contact.getImpactVelocityAlongNormal());
@@ -122,82 +206,166 @@
 
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
       renderer.setSize(width, height);
+      if (rafId === null) {
+        renderFrame();
+      }
   }
 
-    // --- CALLED BY FLUTTER TO INJECT MODEL ---
-    window.loadDiceFromBase64 = function(base64String) {
+    function decodeBase64ToArrayBuffer(base64String) {
+      if (typeof fetch === 'function') {
+        return fetch('data:application/octet-stream;base64,' + base64String)
+          .then((res) => res.arrayBuffer())
+          .catch(() => decodeBase64Fallback(base64String));
+      }
+      return Promise.resolve(decodeBase64Fallback(base64String));
+    }
+
+    function decodeBase64Fallback(base64String) {
       const binaryString = window.atob(base64String);
       const len = binaryString.length;
       const bytes = new Uint8Array(len);
       for (let i = 0; i < len; i++) {
-          bytes[i] = binaryString.charCodeAt(i);
+        bytes[i] = binaryString.charCodeAt(i);
       }
+      return bytes.buffer;
+    }
 
-      const loader = new THREE.GLTFLoader();
-      loader.parse(bytes.buffer, '', function(gltf) {
-        diceMesh = gltf.scene;
-        diceMesh.scale.set(2, 2, 2); // Adjust scale to match physics box
+    // --- CALLED BY FLUTTER TO INJECT MODEL ---
+    window.loadDiceFromBase64 = function(base64String) {
+      decodeBase64ToArrayBuffer(base64String).then(function(buffer) {
+        const loader = new THREE.GLTFLoader();
+        loader.parse(buffer, '', function(gltf) {
+          diceMesh = gltf.scene;
+          diceMesh.scale.set(2, 2, 2); // Adjust scale to match physics box
 
-        diceMesh.traverse((node) => {
-          if (node.isMesh) {
+          diceMesh.traverse((node) => {
+            if (node.isMesh) {
               node.castShadow = true;
-              node.receiveShadow = true;
-          }
-        });
+            }
+          });
 
-        scene.add(diceMesh);
-        isModelLoaded = true;
-      }, function(e) { console.error(e); });
+          if (diceBody) {
+            diceMesh.position.copy(diceBody.interpolatedPosition);
+            diceMesh.quaternion.copy(diceBody.interpolatedQuaternion);
+          }
+
+          scene.add(diceMesh);
+          isModelLoaded = true;
+          if (rafId === null) {
+            renderFrame();
+          }
+        }, function(e) { console.error(e); });
+      }).catch(function(e) { console.error(e); });
+    }
+
+    function setRandomUniformQuaternion(q) {
+      const u1 = Math.random();
+      const u2 = Math.random() * Math.PI * 2;
+      const u3 = Math.random() * Math.PI * 2;
+      const s1 = Math.sqrt(1 - u1);
+      const s2 = Math.sqrt(u1);
+      q.set(
+        s1 * Math.sin(u2),
+        s1 * Math.cos(u2),
+        s2 * Math.sin(u3),
+        s2 * Math.cos(u3)
+      );
     }
 
     // --- THROW LOGIC ---
     window.throwDice = function() {
       if(!isModelLoaded) return;
       isRolling = true;
+      settleFrames = 0;
       stepMaxImpactSpeed = 0;
       lastImpactTimeMs = 0;
 
       diceBody.position.set(0, 5, 0);
       diceBody.velocity.set(0, 0, 0);
       diceBody.angularVelocity.set(0, 0, 0);
-      diceBody.quaternion.setFromEuler(Math.random()*Math.PI, Math.random()*Math.PI, Math.random()*Math.PI);
+      setRandomUniformQuaternion(diceBody.quaternion);
+      syncBodyInterpolation(diceBody);
 
       // Throw Forces
       const forceX = (Math.random() - 0.5) * 5;
       const forceZ = (Math.random() - 0.5) * 5;
       diceBody.applyImpulse(new CANNON.Vec3(forceX, 10, forceZ), new CANNON.Vec3(0, 0, 0));
-      diceBody.angularVelocity.set(Math.random()*15, Math.random()*15, Math.random()*15);
+      diceBody.angularVelocity.set(
+        (Math.random() - 0.5) * 30,
+        (Math.random() - 0.5) * 30,
+        (Math.random() - 0.5) * 30
+      );
+      startLoop();
     }
 
-    function animate() {
-      requestAnimationFrame(animate);
+    function animate(now) {
+      if (isPaused || document.hidden) {
+        rafId = null;
+        lastFrameTimeMs = 0;
+        return;
+      }
+
+      const frameNow = typeof now === 'number' ? now : performance.now();
+      const dt = lastFrameTimeMs > 0
+        ? Math.min(Math.max((frameNow - lastFrameTimeMs) / 1000, 0.001), 0.05)
+        : FIXED_TIME_STEP;
+      lastFrameTimeMs = frameNow;
+
       stepMaxImpactSpeed = 0;
-      world.step(1 / 60);
+      world.step(FIXED_TIME_STEP, dt, 3);
 
       if (isRolling && stepMaxImpactSpeed >= MIN_IMPACT_SPEED) {
-        const now = performance.now();
-        if (now - lastImpactTimeMs >= IMPACT_COOLDOWN_MS) {
-          lastImpactTimeMs = now;
+        const impactNow = performance.now();
+        if (impactNow - lastImpactTimeMs >= IMPACT_COOLDOWN_MS) {
+          lastImpactTimeMs = impactNow;
           if (window.DiceChannel) {
             window.DiceChannel.postMessage("IMPACT:" + stepMaxImpactSpeed.toFixed(2));
           }
         }
       }
 
-      if (diceMesh && diceBody) {
-        diceMesh.position.copy(diceBody.position);
-        diceMesh.quaternion.copy(diceBody.quaternion);
-      }
-
-      renderer.render(scene, camera);
-
       if (isRolling && diceBody.velocity.length() < 0.1 && diceBody.angularVelocity.length() < 0.1) {
          if(diceBody.position.y < 1.0) {
              isRolling = false;
+             settleFrames = 0;
+             if (diceMesh) {
+               diceMesh.position.copy(diceBody.interpolatedPosition);
+               diceMesh.quaternion.copy(diceBody.interpolatedQuaternion);
+             }
              determineFace();
          }
       }
+
+      let shouldSleep = false;
+      if (!isRolling && diceBody.position.y < 1.0) {
+        const linSq = diceBody.velocity.lengthSquared();
+        const angSq = diceBody.angularVelocity.lengthSquared();
+        settleFrames++;
+        if ((linSq < SETTLE_SPEED_SQ && angSq < SETTLE_SPEED_SQ) || settleFrames >= MAX_SETTLE_FRAMES) {
+          diceBody.velocity.set(0, 0, 0);
+          diceBody.angularVelocity.set(0, 0, 0);
+          syncBodyInterpolation(diceBody);
+          shouldSleep = true;
+        }
+      } else {
+        settleFrames = 0;
+      }
+
+      if (diceMesh && diceBody) {
+        diceMesh.position.copy(shouldSleep ? diceBody.position : diceBody.interpolatedPosition);
+        diceMesh.quaternion.copy(shouldSleep ? diceBody.quaternion : diceBody.interpolatedQuaternion);
+        renderer.render(scene, camera);
+      }
+
+      if (shouldSleep) {
+        rafId = null;
+        lastFrameTimeMs = 0;
+        return;
+      }
+
+      rafId = requestAnimationFrame(animate);
     }
 
     function determineFace() {
