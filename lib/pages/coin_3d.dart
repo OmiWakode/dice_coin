@@ -41,7 +41,7 @@ class _Coin3DScreenState extends State<Coin3DScreen> {
           } else if (HapticHelper.tryHandleImpactMessage(
             message.message,
             enabled: widget.isExpanded,
-            maxSpeed: 28.0,
+            maxSpeed: 56.0,
             surface: HapticSurface.coin,
           )) {
             return;
