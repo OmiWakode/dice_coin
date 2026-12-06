@@ -20,10 +20,17 @@
     const MIN_IMPACT_SPEED = 0.9;
     const IMPACT_COOLDOWN_MS = 28;
     const MAX_PIXEL_RATIO = 2;
-    const TRANSMISSION_SCALE = 0.25;
-    const FIXED_TIME_STEP = 1 / 60;
+    const TRANSMISSION_SCALE = 0.5;
+    const BACKFACE_LIGHT_SCALE = 0.08;
+    const GLASS_BACK_LIGHT_SCALE = 0.22;
+    const FIXED_TIME_STEP = 1 / 120;
+    const MAX_SUB_STEPS = 6;
     const SETTLE_SPEED_SQ = 0.0001;
     const MAX_SETTLE_FRAMES = 45;
+    const COIN_FLAT_RADIUS = 1.40;
+    const COIN_RIM_WIDTH = 0.10;
+    const COIN_HALF_HEIGHT = 0.120;
+    const FLOOR_CLEARANCE = 0.002;
 
     init();
     startLoop();
@@ -49,11 +56,27 @@
       lastFrameTimeMs = 0;
     }
 
+    function clampCoinAboveFloor(mesh) {
+      // Prevent momentary solver penetration below y=0 from clipping the floor shadow plane.
+      const q = mesh.quaternion;
+      const localDownY = 1 - 2 * (q.x * q.x + q.z * q.z);
+      const cosTheta = Math.min(1, Math.abs(localDownY));
+      const sinTheta = Math.sqrt(Math.max(0, 1 - cosTheta * cosTheta));
+      const minCenterY =
+        COIN_FLAT_RADIUS * sinTheta +
+        Math.hypot(COIN_RIM_WIDTH * sinTheta, COIN_HALF_HEIGHT * cosTheta) +
+        FLOOR_CLEARANCE;
+      if (mesh.position.y < minCenterY) {
+        mesh.position.y = minCenterY;
+      }
+    }
+
     function renderFrame() {
       if (isPaused || document.hidden || !renderer || !scene || !camera) return;
       if (coinMesh && coinBody) {
         coinMesh.position.copy(coinBody.position);
         coinMesh.quaternion.copy(coinBody.quaternion);
+        clampCoinAboveFloor(coinMesh);
       }
       renderer.render(scene, camera);
     }
@@ -101,34 +124,54 @@
       camera.lookAt(0, 0, 0);
 
       // --- LIGHTING ---
-      const ambientLight = new THREE.AmbientLight(0xffffff, 0.5 * Math.PI);
+      const ambientLight = new THREE.AmbientLight(0xffffff, 0.30 * Math.PI);
       scene.add(ambientLight);
 
-      // Angled light to highlight the indentation walls
-      const dirLight = new THREE.DirectionalLight(0xffffff, 1.8 * Math.PI);
-      dirLight.position.set(6, 15, 6);
+      const hemiLight = new THREE.HemisphereLight(0xffffff, 0x040d24, 0.32 * Math.PI);
+      scene.add(hemiLight);
+
+      // Angled key light to highlight glass bevels and indented letter edges
+      const dirLight = new THREE.DirectionalLight(0xf5faff, 1.45 * Math.PI);
+      dirLight.position.set(7, 11, 6);
+      dirLight.castShadow = true;
+      dirLight.shadow.mapSize.set(512, 512);
+      dirLight.shadow.camera.left = -6;
+      dirLight.shadow.camera.right = 6;
+      dirLight.shadow.camera.top = 6;
+      dirLight.shadow.camera.bottom = -6;
+      dirLight.shadow.camera.near = 1;
+      dirLight.shadow.camera.far = 25;
       scene.add(dirLight);
 
-      const backLight = new THREE.PointLight(0x4488ff, 2.0 * Math.PI, 0, 0);
-      backLight.position.set(0, -5, -5);
-      scene.add(backLight);
+      const rimLight = new THREE.DirectionalLight(0xd8ecff, 0.85 * Math.PI);
+      rimLight.position.set(-7, 6, -7);
+      scene.add(rimLight);
 
       renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'high-performance' });
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
       renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.shadowMap.enabled = true;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.transmissionResolutionScale = TRANSMISSION_SCALE;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.08;
       document.body.appendChild(renderer.domElement);
+
+      scene.environment = createStudioEnvironment(renderer);
 
       // --- PHYSICS ---
       world = new CANNON.World();
       world.gravity.set(0, -25, 0);
       world.broadphase = new CANNON.NaiveBroadphase();
+      world.solver.iterations = 20;
 
       const floorMat = new CANNON.Material();
       const coinMat = new CANNON.Material();
       const contactMat = new CANNON.ContactMaterial(floorMat, coinMat, {
-        friction: 0.3, restitution: 0.5
+        friction: 0.3,
+        restitution: 0.5,
+        contactEquationStiffness: 1e8,
+        contactEquationRelaxation: 3
       });
       world.addContactMaterial(contactMat);
 
@@ -143,139 +186,94 @@
       createWall(-5, 5, 0, 1, 10, 15);
       createWall(5, 5, 0, 1, 10, 15);
 
+      // Shadow Plane (Visual only; depthWrite disabled so it never slices tilted edges)
+      const planeGeo = new THREE.PlaneGeometry(30, 30);
+      const planeMat = new THREE.ShadowMaterial({ opacity: 0.3, depthWrite: false });
+      const planeMesh = new THREE.Mesh(planeGeo, planeMat);
+      planeMesh.rotation.x = -Math.PI / 2;
+      planeMesh.receiveShadow = true;
+      planeMesh.renderOrder = -1;
+      scene.add(planeMesh);
+
       // --- COIN CONSTRUCTION ---
       const group = new THREE.Group();
 
-      // 1. Transparent Sapphire Glass
-      const glassMat = new THREE.MeshPhysicalMaterial({
-        color: 0x0b63b8,
-        metalness: 0.05,
-        roughness: 0.1,
-        transmission: 0.65,     // Very clear
-        thickness: 0.5,
-        attenuationColor: new THREE.Color(0x0066cc),
-        attenuationDistance: 0.8,
-        envMapIntensity: 2.0,
+      // 1. Translucent Sapphire Glass Shell (rendered BackSide first, FrontSide second)
+      const glassBackMat = createGlassMaterial({
+        color: 0x02166b,
+        opacity: 0.28,
+        edgeOpacity: 0.60,
+        roughness: 0.06,
+        clearcoatRoughness: 0.06,
+        envMapIntensity: 1.35,
+        side: THREE.BackSide,
+        depthWrite: false,
+        backfaceScale: GLASS_BACK_LIGHT_SCALE,
+        cacheKey: 'coin-glass-back-v3'
+      });
+
+      const glassFrontMat = createGlassMaterial({
+        color: 0x0429b5,
+        opacity: 0.46,
+        edgeOpacity: 0.88,
+        roughness: 0.06,
+        clearcoatRoughness: 0.06,
+        envMapIntensity: 1.85,
+        side: THREE.FrontSide,
+        depthWrite: true,
+        cacheKey: 'coin-glass-front-v3'
+      });
+
+      // 2. Opaque Cobalt Blue Indented Letters (H & T)
+      const letterMat = new THREE.MeshPhysicalMaterial({
+        color: 0x0046c8,
+        metalness: 0.0,
+        roughness: 0.14,
         clearcoat: 1.0,
+        clearcoatRoughness: 0.08,
+        envMapIntensity: 1.35,
         side: THREE.DoubleSide
       });
-
-      // 2. Opaque Dark Navy (For Letters & Core)
-      const opaqueMat = new THREE.MeshStandardMaterial({
-        color: 0x000515,
-        roughness: 0.9,  // Matte (Non-shiny)
-        metalness: 0.1
+      patchShader(letterMat, {
+        backfaceScale: BACKFACE_LIGHT_SCALE,
+        cacheKey: 'coin-letter-v3-' + BACKFACE_LIGHT_SCALE.toFixed(2)
       });
 
-      // LAYER 1: The Core (Solid Center Slab)
-      const coreGeo = new THREE.CylinderGeometry(1.48, 1.48, 0.05, 48);
-      const coreMesh = new THREE.Mesh(coreGeo, opaqueMat);
-      group.add(coreMesh);
+      const hPoints = createHPoints(-0.015);
+      const tPoints = createTPoints(-0.015);
+      const glassShellGeo = buildGlassShellGeometry(hPoints, tPoints);
 
-      // --- SHAPE DEFINITIONS ---
+      const glassBackMesh = new THREE.Mesh(glassShellGeo, glassBackMat);
+      glassBackMesh.renderOrder = 1;
+      group.add(glassBackMesh);
 
-      // Base Circle
-      const circleShape = new THREE.Shape();
-      circleShape.absarc(0, 0, 1.5, 0, Math.PI * 2, false);
+      const glassFrontMesh = new THREE.Mesh(glassShellGeo, glassFrontMat);
+      glassFrontMesh.renderOrder = 2;
+      glassFrontMesh.castShadow = true;
+      group.add(glassFrontMesh);
 
-      // H Path (Used for Hole AND Solid Letter)
-      const hPath = new THREE.Path();
-      hPath.moveTo(-0.55, -0.6); hPath.lineTo(-0.25, -0.6);
-      hPath.lineTo(-0.25, -0.15); hPath.lineTo(0.25, -0.15);
-      hPath.lineTo(0.25, -0.6); hPath.lineTo(0.55, -0.6);
-      hPath.lineTo(0.55, 0.6); hPath.lineTo(0.25, 0.6);
-      hPath.lineTo(0.25, 0.15); hPath.lineTo(-0.25, 0.15);
-      hPath.lineTo(-0.25, 0.6); hPath.lineTo(-0.55, 0.6);
-      hPath.lineTo(-0.55, -0.6);
-
-      // T Path (Used for Hole AND Solid Letter)
-      const tPath = new THREE.Path();
-      tPath.moveTo(-0.6, 0.6); tPath.lineTo(0.6, 0.6);
-      tPath.lineTo(0.6, 0.3); tPath.lineTo(0.175, 0.3);
-      tPath.lineTo(0.175, -0.6); tPath.lineTo(-0.175, -0.6);
-      tPath.lineTo(-0.175, 0.3); tPath.lineTo(-0.6, 0.3);
-      tPath.lineTo(-0.6, 0.6);
-
-      // Settings
-      // Glass is thicker (0.08) to stand taller than letter
-      const glassSettings = { curveSegments: 32, depth: 0.08, bevelEnabled: true, bevelThickness: 0.01, bevelSize: 0.01, bevelSegments: 2 };
-      // Letter is thinner (0.06) so it sits sunken
-      const letterSettings = { curveSegments: 32, depth: 0.06, bevelEnabled: false };
-
-      // --- SIDE A: HEADS (H) ---
-
-      // 1. The Glass Face (Circle MINUS H)
-      const hGlassShape = new THREE.Shape();
-      hGlassShape.copy(circleShape);
-      hGlassShape.holes.push(hPath); // Cut the hole
-
-      const hGlassGeo = new THREE.ExtrudeGeometry(hGlassShape, glassSettings);
-      const hGlassMesh = new THREE.Mesh(hGlassGeo, glassMat);
-      hGlassMesh.rotation.x = -Math.PI / 2; // FIXED: Extrude UPWARDS (+Y)
-      hGlassMesh.position.y = 0.023; // Sit on core
-      group.add(hGlassMesh);
-
-      // 2. The Opaque Letter (Solid H)
-      // We recreate the shape from the path points for extrusion
-      const hSolidShape = new THREE.Shape();
-      hSolidShape.moveTo(-0.55, -0.6); hSolidShape.lineTo(-0.25, -0.6);
-      hSolidShape.lineTo(-0.25, -0.15); hSolidShape.lineTo(0.25, -0.15);
-      hSolidShape.lineTo(0.25, -0.6); hSolidShape.lineTo(0.55, -0.6);
-      hSolidShape.lineTo(0.55, 0.6); hSolidShape.lineTo(0.25, 0.6);
-      hSolidShape.lineTo(0.25, 0.15); hSolidShape.lineTo(-0.25, 0.15);
-      hSolidShape.lineTo(-0.25, 0.6); hSolidShape.lineTo(-0.55, 0.6);
-      hSolidShape.lineTo(-0.55, -0.6);
-
-      const hSolidGeo = new THREE.ExtrudeGeometry(hSolidShape, letterSettings);
-      const hSolidMesh = new THREE.Mesh(hSolidGeo, opaqueMat);
-      hSolidMesh.rotation.x = -Math.PI / 2; // FIXED: Extrude UPWARDS (+Y)
-      hSolidMesh.position.y = 0.024; // Same base as glass
-      // Result: Glass top is at 0.025 + 0.08 = 0.105
-      // Letter top is at 0.025 + 0.06 = 0.085
-      // Letter is sunken by 0.02!
+      // Recessed opaque blue H (top) & T (bottom) with concentric rounded corners & bevels
+      const letterInset = 0.020;
+      const hSolidMesh = new THREE.Mesh(
+        buildIndentedLetterGeometry(createHPoints(letterInset), letterInset, -Math.PI / 2, 0.065),
+        letterMat
+      );
+      hSolidMesh.castShadow = true;
       group.add(hSolidMesh);
 
-
-      // --- SIDE B: TAILS (T) ---
-
-      // 1. The Glass Face (Circle MINUS T)
-      const tGlassShape = new THREE.Shape();
-      tGlassShape.copy(circleShape);
-      tGlassShape.holes.push(tPath);
-
-      const tGlassGeo = new THREE.ExtrudeGeometry(tGlassShape, glassSettings);
-      const tGlassMesh = new THREE.Mesh(tGlassGeo, glassMat);
-      tGlassMesh.rotation.x = Math.PI / 2; // FIXED: Extrude DOWNWARDS (-Y)
-      tGlassMesh.position.y = -0.025;
-      group.add(tGlassMesh);
-
-      // 2. The Opaque Letter (Solid T)
-      const tSolidShape = new THREE.Shape();
-      tSolidShape.moveTo(-0.6, 0.6); tSolidShape.lineTo(0.6, 0.6);
-      tSolidShape.lineTo(0.6, 0.3); tSolidShape.lineTo(0.175, 0.3);
-      tSolidShape.lineTo(0.175, -0.6); tSolidShape.lineTo(-0.175, -0.6);
-      tSolidShape.lineTo(-0.175, 0.3); tSolidShape.lineTo(-0.6, 0.3);
-      tSolidShape.lineTo(-0.6, 0.6);
-
-      const tSolidGeo = new THREE.ExtrudeGeometry(tSolidShape, letterSettings);
-      const tSolidMesh = new THREE.Mesh(tSolidGeo, opaqueMat);
-      tSolidMesh.rotation.x = Math.PI / 2; // FIXED: Extrude DOWNWARDS (-Y)
-      tSolidMesh.position.y = -0.024;
+      const tSolidMesh = new THREE.Mesh(
+        buildIndentedLetterGeometry(createTPoints(letterInset), letterInset, Math.PI / 2, -0.065),
+        letterMat
+      );
+      tSolidMesh.castShadow = true;
       group.add(tSolidMesh);
-
-
-      // Rim (Dark Navy)
-      const rimGeo = new THREE.TorusGeometry(1.49, 0.04, 12, 64);
-      const rimMesh = new THREE.Mesh(rimGeo, opaqueMat);
-      rimMesh.rotation.x = Math.PI / 2;
-      group.add(rimMesh);
 
       coinMesh = group;
       scene.add(coinMesh);
 
       // --- PHYSICS BODY ---
       // cannon-es Cylinder is already aligned along the Y axis
-      const cylinderShape = new CANNON.Cylinder(1.5, 1.5, 0.25, 20);
+      const cylinderShape = new CANNON.Cylinder(1.5, 1.5, 0.25, 32);
 
       coinBody = new CANNON.Body({ mass: 5, material: coinMat });
       coinBody.addShape(cylinderShape);
@@ -331,7 +329,7 @@
       lastFrameTimeMs = frameNow;
 
       stepMaxImpactSpeed = 0;
-      world.step(FIXED_TIME_STEP, dt, 3);
+      world.step(FIXED_TIME_STEP, dt, MAX_SUB_STEPS);
 
       if (isFlipping && stepMaxImpactSpeed >= MIN_IMPACT_SPEED) {
         const impactNow = performance.now();
@@ -370,6 +368,7 @@
 
       coinMesh.position.copy(shouldSleep ? coinBody.position : coinBody.interpolatedPosition);
       coinMesh.quaternion.copy(shouldSleep ? coinBody.quaternion : coinBody.interpolatedQuaternion);
+      clampCoinAboveFloor(coinMesh);
       renderer.render(scene, camera);
 
       if (shouldSleep) {
@@ -393,6 +392,352 @@
       if (dot < -0.5) result = "TAILS";
 
       if(window.CoinChannel) window.CoinChannel.postMessage(result);
+    }
+
+    function createStudioEnvironment(targetRenderer) {
+      const pmrem = new THREE.PMREMGenerator(targetRenderer);
+      const envScene = new THREE.Scene();
+      envScene.background = new THREE.Color(0x0b0b10);
+      const disposables = [];
+
+      const addPanel = (w, h, color, intensity, x, y, z) => {
+        const geo = new THREE.PlaneGeometry(w, h);
+        const mat = new THREE.MeshBasicMaterial({
+          color: new THREE.Color(color).multiplyScalar(intensity),
+          side: THREE.DoubleSide
+        });
+        disposables.push(geo, mat);
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.set(x, y, z);
+        mesh.lookAt(0, 0, 0);
+        envScene.add(mesh);
+      };
+
+      // HDR off-axis studio strips produce crisp glossy glass highlights on bevels.
+      addPanel(11, 6, 0xffffff, 2.6, 9, 8, 7);
+      addPanel(11, 5, 0xd8e8ff, 2.4, -9, 8, -7);
+      addPanel(9, 4, 0xe4f0ff, 2.0, 0, 9, -10);
+      addPanel(10, 4, 0xf2f7ff, 2.2, -6, 9, 8);
+
+      const envRT = pmrem.fromScene(envScene, 0.04);
+      for (const item of disposables) item.dispose();
+      pmrem.dispose();
+      return envRT.texture;
+    }
+
+    function createGlassMaterial({ color, opacity, edgeOpacity, roughness, clearcoatRoughness, envMapIntensity, side, depthWrite, backfaceScale, cacheKey }) {
+      const mat = new THREE.MeshPhysicalMaterial({
+        color,
+        metalness: 0.0,
+        roughness,
+        opacity,
+        transparent: true,
+        depthWrite,
+        ior: 1.5,
+        clearcoat: 1.0,
+        clearcoatRoughness,
+        envMapIntensity,
+        side
+      });
+      patchShader(mat, { edgeOpacity, backfaceScale, cacheKey });
+      return mat;
+    }
+
+    function patchShader(material, { edgeOpacity = null, backfaceScale = null, cacheKey }) {
+      const prevOnBeforeCompile = material.onBeforeCompile;
+      material.onBeforeCompile = function(shader, targetRenderer) {
+        if (prevOnBeforeCompile) {
+          prevOnBeforeCompile.call(this, shader, targetRenderer);
+        }
+        const snippets = [];
+        if (edgeOpacity !== null) {
+          snippets.push(
+            'float glassFresnel = pow( 1.0 - saturate( abs( dot( geometryNormal, geometryViewDir ) ) ), 2.2 );',
+            'diffuseColor.a = mix( diffuseColor.a, ' + edgeOpacity.toFixed(2) + ', glassFresnel );'
+          );
+        }
+        if (backfaceScale !== null) {
+          snippets.push(
+            'if ( ! gl_FrontFacing ) {',
+            '  outgoingLight *= ' + backfaceScale.toFixed(2) + ';',
+            '}'
+          );
+        }
+        if (snippets.length > 0) {
+          shader.fragmentShader = shader.fragmentShader.replace(
+            '#include <opaque_fragment>',
+            snippets.join('\n') + '\n#include <opaque_fragment>'
+          );
+        }
+      };
+      material.customProgramCacheKey = () => cacheKey;
+      material.needsUpdate = true;
+    }
+
+    function createHPoints(inset) {
+      return [
+        [-0.55 + inset, -0.6 + inset],
+        [-0.25 - inset, -0.6 + inset],
+        [-0.25 - inset, -0.15 + inset],
+        [0.25 + inset, -0.15 + inset],
+        [0.25 + inset, -0.6 + inset],
+        [0.55 - inset, -0.6 + inset],
+        [0.55 - inset, 0.6 - inset],
+        [0.25 + inset, 0.6 - inset],
+        [0.25 + inset, 0.15 - inset],
+        [-0.25 - inset, 0.15 - inset],
+        [-0.25 - inset, 0.6 - inset],
+        [-0.55 + inset, 0.6 - inset]
+      ];
+    }
+
+    function createTPoints(inset) {
+      // Wound CCW to match createHPoints for uniform convex/concave filleting.
+      return [
+        [-0.175 + inset, -0.6 + inset],
+        [0.175 - inset, -0.6 + inset],
+        [0.175 - inset, 0.3 + inset],
+        [0.6 - inset, 0.3 + inset],
+        [0.6 - inset, 0.6 - inset],
+        [-0.6 + inset, 0.6 - inset],
+        [-0.6 + inset, 0.3 + inset],
+        [-0.175 + inset, 0.3 + inset]
+      ];
+    }
+
+    function buildRoundedPath(target, pts, convexRadius, concaveRadius, arcSegments = 6) {
+      const n = pts.length;
+      for (let i = 0; i < n; i++) {
+        const prev = pts[(i - 1 + n) % n];
+        const curr = pts[i];
+        const next = pts[(i + 1) % n];
+        const ax = curr[0] - prev[0];
+        const ay = curr[1] - prev[1];
+        const bx = next[0] - curr[0];
+        const by = next[1] - curr[1];
+        const la = Math.hypot(ax, ay);
+        const lb = Math.hypot(bx, by);
+        const uax = ax / la;
+        const uay = ay / la;
+        const ubx = bx / lb;
+        const uby = by / lb;
+        const cross = uax * uby - uay * ubx;
+        const r = Math.max(0.004, Math.min(cross >= 0 ? convexRadius : concaveRadius, la * 0.45, lb * 0.45));
+
+        const sx = curr[0] - uax * r;
+        const sy = curr[1] - uay * r;
+        const ex = curr[0] + ubx * r;
+        const ey = curr[1] + uby * r;
+        if (i === 0) {
+          target.moveTo(sx, sy);
+        } else {
+          target.lineTo(sx, sy);
+        }
+
+        const nx = cross >= 0 ? -uay : uay;
+        const ny = cross >= 0 ? uax : -uax;
+        const cx = sx + nx * r;
+        const cy = sy + ny * r;
+        const a0 = Math.atan2(sy - cy, sx - cx);
+        const a1 = Math.atan2(ey - cy, ex - cx);
+        let da = a1 - a0;
+        if (cross >= 0) {
+          while (da <= 0) da += Math.PI * 2;
+          while (da > Math.PI * 2) da -= Math.PI * 2;
+        } else {
+          while (da >= 0) da -= Math.PI * 2;
+          while (da < -Math.PI * 2) da += Math.PI * 2;
+        }
+        for (let s = 1; s <= arcSegments; s++) {
+          const a = a0 + (da * s) / arcSegments;
+          target.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+        }
+      }
+      target.closePath();
+      return target;
+    }
+
+    function filterTriangles(geom, predicate) {
+      const src = geom.index ? geom.toNonIndexed() : geom;
+      const pos = src.attributes.position;
+      const norm = src.attributes.normal;
+      const newPos = [];
+      const newNorm = [];
+      for (let i = 0; i < pos.count; i += 3) {
+        if (predicate(pos, i)) {
+          for (let k = 0; k < 3; k++) {
+            newPos.push(pos.getX(i + k), pos.getY(i + k), pos.getZ(i + k));
+            newNorm.push(norm.getX(i + k), norm.getY(i + k), norm.getZ(i + k));
+          }
+        }
+      }
+      if (src !== geom) src.dispose();
+      geom.dispose();
+      const out = new THREE.BufferGeometry();
+      out.setAttribute('position', new THREE.Float32BufferAttribute(newPos, 3));
+      out.setAttribute('normal', new THREE.Float32BufferAttribute(newNorm, 3));
+      return out;
+    }
+
+    function mergeNonIndexedGeometries(geometries) {
+      let totalFloats = 0;
+      for (const g of geometries) {
+        totalFloats += g.attributes.position.array.length;
+      }
+      const pos = new Float32Array(totalFloats);
+      const norm = new Float32Array(totalFloats);
+      let offset = 0;
+      for (const g of geometries) {
+        pos.set(g.attributes.position.array, offset);
+        norm.set(g.attributes.normal.array, offset);
+        offset += g.attributes.position.array.length;
+        g.dispose();
+      }
+      const merged = new THREE.BufferGeometry();
+      merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+      return merged;
+    }
+
+    function smoothBevelNormals(geometry, minDot = 0.60) {
+      const pos = geometry.attributes.position;
+      const norm = geometry.attributes.normal;
+      const buckets = new Map();
+      for (let i = 0; i < pos.count; i++) {
+        // Keep flat horizontal caps crisp; only smooth curved bevel/wall seams.
+        if (Math.abs(norm.getY(i)) >= 0.999) continue;
+        const key =
+          Math.round(pos.getX(i) * 10000) + ',' +
+          Math.round(pos.getY(i) * 10000) + ',' +
+          Math.round(pos.getZ(i) * 10000);
+        let list = buckets.get(key);
+        if (!list) {
+          list = [];
+          buckets.set(key, list);
+        }
+        list.push(i);
+      }
+      const smoothed = new Float32Array(norm.array.length);
+      smoothed.set(norm.array);
+      for (const indices of buckets.values()) {
+        if (indices.length < 2) continue;
+        for (const i of indices) {
+          const nxi = norm.getX(i);
+          const nyi = norm.getY(i);
+          const nzi = norm.getZ(i);
+          let sx = 0, sy = 0, sz = 0;
+          for (const j of indices) {
+            const nxj = norm.getX(j);
+            const nyj = norm.getY(j);
+            const nzj = norm.getZ(j);
+            if (nxi * nxj + nyi * nyj + nzi * nzj >= minDot) {
+              sx += nxj;
+              sy += nyj;
+              sz += nzj;
+            }
+          }
+          const len = Math.hypot(sx, sy, sz);
+          if (len > 0) {
+            smoothed[i * 3] = sx / len;
+            smoothed[i * 3 + 1] = sy / len;
+            smoothed[i * 3 + 2] = sz / len;
+          }
+        }
+      }
+      norm.array.set(smoothed);
+      norm.needsUpdate = true;
+    }
+
+    function buildRoundedRimGeometry(flatRadius, rimWidth, halfHeight, arcSteps = 14, radialSegments = 96) {
+      const profile = [];
+      for (let i = 0; i <= arcSteps; i++) {
+        const t = -Math.PI / 2 + (Math.PI * i) / arcSteps;
+        profile.push(new THREE.Vector2(flatRadius + rimWidth * Math.cos(t), halfHeight * Math.sin(t)));
+      }
+      const indexed = new THREE.LatheGeometry(profile, radialSegments);
+      const rim = indexed.toNonIndexed();
+      indexed.dispose();
+
+      // Assign exact analytical ellipse normals so reflections wrap seamlessly from cap to cap.
+      const pos = rim.attributes.position;
+      const norm = rim.attributes.normal;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        const y = pos.getY(i);
+        const z = pos.getZ(i);
+        const r = Math.hypot(x, z);
+        if (r === 0) continue;
+        const nr = Math.max(0, r - flatRadius) / (rimWidth * rimWidth);
+        const ny = y / (halfHeight * halfHeight);
+        const len = Math.hypot(nr, ny) || 1;
+        norm.setXYZ(i, (x / r) * (nr / len), ny / len, (z / r) * (nr / len));
+      }
+      norm.needsUpdate = true;
+      return rim;
+    }
+
+    function buildGlassHalfGeometry(holePoints, rotX, offsetY, holeOffset) {
+      const flatRadius = COIN_FLAT_RADIUS;
+      const shape = new THREE.Shape();
+      shape.absarc(0, 0, flatRadius, 0, Math.PI * 2, false);
+      shape.holes.push(
+        buildRoundedPath(new THREE.Path(), holePoints, 0.065 - holeOffset, 0.055 + holeOffset)
+      );
+      const raw = new THREE.ExtrudeGeometry(shape, {
+        curveSegments: 48,
+        depth: 0.035,
+        bevelEnabled: true,
+        bevelThickness: 0.025,
+        bevelSize: 0.024,
+        bevelSegments: 5
+      });
+      // Strip back cap/bevel (z <= 0) and outer perimeter bevel/wall (r > 1.40) so Lathe rim joins seamlessly.
+      const half = filterTriangles(raw, (pos, i) => {
+        const zOk = pos.getZ(i) > 0.0001 || pos.getZ(i + 1) > 0.0001 || pos.getZ(i + 2) > 0.0001;
+        if (!zOk) return false;
+        return (
+          Math.hypot(pos.getX(i), pos.getY(i)) <= flatRadius + 0.0005 &&
+          Math.hypot(pos.getX(i + 1), pos.getY(i + 1)) <= flatRadius + 0.0005 &&
+          Math.hypot(pos.getX(i + 2), pos.getY(i + 2)) <= flatRadius + 0.0005
+        );
+      });
+      half.rotateX(rotX);
+      half.translate(0, offsetY, 0);
+      smoothBevelNormals(half);
+      return half;
+    }
+
+    function buildGlassShellGeometry(hPoints, tPoints) {
+      const holeOffset = -0.015;
+      const topHalf = buildGlassHalfGeometry(hPoints, -Math.PI / 2, 0.060, holeOffset);
+      const bottomHalf = buildGlassHalfGeometry(tPoints, Math.PI / 2, -0.060, holeOffset);
+      const roundedRim = buildRoundedRimGeometry(COIN_FLAT_RADIUS, COIN_RIM_WIDTH, COIN_HALF_HEIGHT);
+      return mergeNonIndexedGeometries([topHalf, bottomHalf, roundedRim]);
+    }
+
+    function buildIndentedLetterGeometry(points, inset, rotX, offsetY) {
+      const shape = buildRoundedPath(
+        new THREE.Shape(),
+        points,
+        0.065 - inset,
+        0.055 + inset
+      );
+      const raw = new THREE.ExtrudeGeometry(shape, {
+        curveSegments: 32,
+        depth: 0.010,
+        bevelEnabled: true,
+        bevelThickness: 0.014,
+        bevelSize: 0.012,
+        bevelSegments: 5
+      });
+      const letter = filterTriangles(
+        raw,
+        (pos, i) => pos.getZ(i) > 0.0001 || pos.getZ(i + 1) > 0.0001 || pos.getZ(i + 2) > 0.0001
+      );
+      letter.rotateX(rotX);
+      letter.translate(0, offsetY, 0);
+      smoothBevelNormals(letter);
+      return letter;
     }
 
     function createWall(x, y, z, w, h, d) {
