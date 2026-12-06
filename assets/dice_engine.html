@@ -21,7 +21,11 @@
     const MIN_IMPACT_SPEED = 0.9;
     const IMPACT_COOLDOWN_MS = 28;
     const MAX_PIXEL_RATIO = 2;
-    const TRANSMISSION_SCALE = 0.25;
+    const TRANSMISSION_SCALE = 0.5;
+    // Lift the GLB mid-body alpha (~0.30 -> ~0.62) while keeping pips at 1.0,
+    // and dim back-facing interior pips so front dots clearly dominate.
+    const DICE_OPACITY_BOOST = 0.45;
+    const BACKFACE_LIGHT_SCALE = 0.20;
     const FIXED_TIME_STEP = 1 / 60;
     const SETTLE_SPEED_SQ = 0.0001;
     const MAX_SETTLE_FRAMES = 45;
@@ -108,10 +112,12 @@
     camera.lookAt(0, 0, 0); // Look directly down at the center
 
     // --- LIGHTS ---
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6 * Math.PI);
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.30 * Math.PI);
     scene.add(ambientLight);
-    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2 * Math.PI);
-    dirLight.position.set(5, 10, 5);
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x200404, 0.32 * Math.PI);
+    scene.add(hemiLight);
+    const dirLight = new THREE.DirectionalLight(0xfffaf5, 1.45 * Math.PI);
+    dirLight.position.set(7, 11, 6);
     dirLight.castShadow = true;
     dirLight.shadow.mapSize.set(512, 512);
     dirLight.shadow.camera.left = -6;
@@ -121,6 +127,9 @@
     dirLight.shadow.camera.near = 1;
     dirLight.shadow.camera.far = 25;
     scene.add(dirLight);
+    const rimLight = new THREE.DirectionalLight(0xe4eeff, 0.85 * Math.PI);
+    rimLight.position.set(-7, 6, -7);
+    scene.add(rimLight);
 
     // --- RENDERER ---
     renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'high-performance' });
@@ -129,7 +138,11 @@
     renderer.shadowMap.enabled = true;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.transmissionResolutionScale = TRANSMISSION_SCALE;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
     document.body.appendChild(renderer.domElement);
+
+    scene.environment = createStudioEnvironment(renderer);
 
     // --- PHYSICS ---
     world = new CANNON.World();
@@ -191,6 +204,34 @@
 
   // --- HELPER FUNCTIONS ---
 
+  function createStudioEnvironment(targetRenderer) {
+    const pmrem = new THREE.PMREMGenerator(targetRenderer);
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0x0b0b10);
+    const disposables = [];
+
+    const addPanel = (w, h, color, x, y, z) => {
+      const geo = new THREE.PlaneGeometry(w, h);
+      const mat = new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide });
+      disposables.push(geo, mat);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(x, y, z);
+      mesh.lookAt(0, 0, 0);
+      envScene.add(mesh);
+    };
+
+    // Off-axis studio strips give glossy glass reflections on edges and clearcoat.
+    addPanel(10, 6, 0xffffff, 10, 6, 8);
+    addPanel(10, 5, 0xd8e6ff, -10, 5, -7);
+    addPanel(8, 4, 0xffe8dd, 0, 4, -11);
+    addPanel(9, 4, 0xfff6ee, -6, 6, 9);
+
+    const envRT = pmrem.fromScene(envScene, 0.04);
+    for (const item of disposables) item.dispose();
+    pmrem.dispose();
+    return envRT.texture;
+  }
+
   function createWall(x, y, z, w, h, d, material) {
     const shape = new CANNON.Box(new CANNON.Vec3(w/2, h/2, d/2));
     const body = new CANNON.Body({ mass: 0, material: material });
@@ -240,9 +281,48 @@
           diceMesh = gltf.scene;
           diceMesh.scale.set(2, 2, 2); // Adjust scale to match physics box
 
+          const patchedMaterials = new Set();
           diceMesh.traverse((node) => {
             if (node.isMesh) {
               node.castShadow = true;
+              const materials = Array.isArray(node.material)
+                ? node.material
+                : (node.material ? [node.material] : []);
+              for (const material of materials) {
+                if (!material || patchedMaterials.has(material)) continue;
+                patchedMaterials.add(material);
+                // Keep transparent red glass + stronger vivid red dots (instead of
+                // GLB's dark 0.52 red crush), and write depth so back shell faces
+                // do not paint over front-face dots.
+                material.color.setHex(0xff0609);
+                material.transparent = true;
+                material.depthWrite = true;
+                material.envMapIntensity = 1.15;
+                const opacityBoost = DICE_OPACITY_BOOST.toFixed(2);
+                const backfaceScale = BACKFACE_LIGHT_SCALE.toFixed(2);
+                const prevOnBeforeCompile = material.onBeforeCompile;
+                material.onBeforeCompile = function(shader, targetRenderer) {
+                  if (prevOnBeforeCompile) {
+                    prevOnBeforeCompile.call(this, shader, targetRenderer);
+                  }
+                  shader.fragmentShader = shader.fragmentShader
+                    .replace(
+                      '#include <alphamap_fragment>',
+                      '#include <alphamap_fragment>\n' +
+                      'diffuseColor.a = mix( diffuseColor.a, 1.0, ' + opacityBoost + ' );'
+                    )
+                    .replace(
+                      '#include <opaque_fragment>',
+                      '#ifdef FLIP_SIDED\n' +
+                      'outgoingLight *= ' + backfaceScale + ';\n' +
+                      '#endif\n' +
+                      '#include <opaque_fragment>'
+                    );
+                };
+                material.customProgramCacheKey = () =>
+                  'dice-glass-' + opacityBoost + '-' + backfaceScale;
+                material.needsUpdate = true;
+              }
             }
           });
 
