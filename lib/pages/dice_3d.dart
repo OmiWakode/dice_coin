@@ -46,7 +46,7 @@ class _RealPhysicsDiceScreenState extends State<RealPhysicsDiceScreen> {
           } else if (HapticHelper.tryHandleImpactMessage(
             message.message,
             enabled: widget.isExpanded,
-            maxSpeed: 22.0,
+            maxSpeed: 42.0,
             surface: HapticSurface.dice,
           )) {
             return;

@@ -10,12 +10,19 @@
 <body>
 <script>
     let scene, camera, renderer, world, diceBody, floorBody, diceMesh;
+    let wallHalfX = 3.0;
+    let wallHalfZ = 5.4;
+    const wallBodies = {};
     let isRolling = false;
+    let hasHitFloor = false;
     let isModelLoaded = false;
     let isPaused = false;
     let rafId = null;
     let lastFrameTimeMs = 0;
     let settleFrames = 0;
+    let calmDuration = 0;
+    let simElapsed = 0;
+    let lastWallHitTime = -1;
     let stepMaxImpactSpeed = 0;
     let lastImpactTimeMs = 0;
     const MIN_IMPACT_SPEED = 0.9;
@@ -26,9 +33,28 @@
     // and dim back-facing interior pips so front dots clearly dominate.
     const DICE_OPACITY_BOOST = 0.45;
     const BACKFACE_LIGHT_SCALE = 0.20;
-    const FIXED_TIME_STEP = 1 / 60;
+    const FIXED_TIME_STEP = 1 / 120;
+    const MAX_SUB_STEPS = 6;
+    const DICE_HALF_EXTENT = 1.0;
+    const CAMERA_HEIGHT = 13.5;
+    const CAMERA_FOV = 45;
+    const GRAVITY = -75;
+    const AIR_LINEAR_DAMPING = 0.015;
+    const AIR_ANGULAR_DAMPING = 0.025;
+    const GROUND_LINEAR_DAMPING = 0.08;
+    const GROUND_ANGULAR_DAMPING = 0.12;
     const SETTLE_SPEED_SQ = 0.0001;
     const MAX_SETTLE_FRAMES = 45;
+    const FACE_NORMALS = [
+      { vector: new THREE.Vector3(0, 1, 0), cannonVec: new CANNON.Vec3(0, 1, 0), id: 6 },
+      { vector: new THREE.Vector3(0, -1, 0), cannonVec: new CANNON.Vec3(0, -1, 0), id: 1 },
+      { vector: new THREE.Vector3(1, 0, 0), cannonVec: new CANNON.Vec3(1, 0, 0), id: 3 },
+      { vector: new THREE.Vector3(-1, 0, 0), cannonVec: new CANNON.Vec3(-1, 0, 0), id: 5 },
+      { vector: new THREE.Vector3(0, 0, 1), cannonVec: new CANNON.Vec3(0, 0, 1), id: 2 },
+      { vector: new THREE.Vector3(0, 0, -1), cannonVec: new CANNON.Vec3(0, 0, -1), id: 4 }
+    ];
+    const CANNON_WORLD_UP = new CANNON.Vec3(0, 1, 0);
+    const _tmpNormal = new CANNON.Vec3();
 
     init();
     startLoop();
@@ -72,7 +98,7 @@
       if (isPaused) {
         stopLoop();
       } else if (!document.hidden) {
-        const needsSimulation = isRolling || diceBody.position.y >= 1.0 ||
+        const needsSimulation = isRolling || diceBody.position.y >= DICE_HALF_EXTENT + 0.5 ||
           diceBody.velocity.lengthSquared() >= SETTLE_SPEED_SQ ||
           diceBody.angularVelocity.lengthSquared() >= SETTLE_SPEED_SQ;
         if (needsSimulation) {
@@ -88,7 +114,7 @@
         stopLoop();
       } else if (!isPaused) {
         const needsSimulation = isRolling || (diceBody && (
-          diceBody.position.y >= 1.0 ||
+          diceBody.position.y >= DICE_HALF_EXTENT + 0.5 ||
           diceBody.velocity.lengthSquared() >= SETTLE_SPEED_SQ ||
           diceBody.angularVelocity.lengthSquared() >= SETTLE_SPEED_SQ
         ));
@@ -104,12 +130,11 @@
     // --- SCENE ---
     scene = new THREE.Scene();
 
-    // 1. FIX CAMERA (Zoom out slightly)
-    // Field of View 45 is better for keeping things in frame
-    camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
-    // Move Camera HIGHER (y=12) and FURTHER BACK (z=5) to see the whole table
-    camera.position.set(0, 25, 0);
-    camera.lookAt(0, 0, 0); // Look directly down at the center
+    // --- CAMERA ---
+    const initialAspect = Math.max(1, window.innerWidth || 1) / Math.max(1, window.innerHeight || 1);
+    camera = new THREE.PerspectiveCamera(CAMERA_FOV, initialAspect, 0.1, 100);
+    camera.position.set(0, CAMERA_HEIGHT, 0);
+    camera.lookAt(0, 0, 0);
 
     // --- LIGHTS ---
     const ambientLight = new THREE.AmbientLight(0xffffff, 0.30 * Math.PI);
@@ -117,15 +142,15 @@
     const hemiLight = new THREE.HemisphereLight(0xffffff, 0x200404, 0.32 * Math.PI);
     scene.add(hemiLight);
     const dirLight = new THREE.DirectionalLight(0xfffaf5, 1.45 * Math.PI);
-    dirLight.position.set(7, 11, 6);
+    dirLight.position.set(6, 13, 5);
     dirLight.castShadow = true;
     dirLight.shadow.mapSize.set(512, 512);
-    dirLight.shadow.camera.left = -6;
-    dirLight.shadow.camera.right = 6;
-    dirLight.shadow.camera.top = 7;
-    dirLight.shadow.camera.bottom = -7;
+    dirLight.shadow.camera.left = -7;
+    dirLight.shadow.camera.right = 7;
+    dirLight.shadow.camera.top = 8;
+    dirLight.shadow.camera.bottom = -8;
     dirLight.shadow.camera.near = 1;
-    dirLight.shadow.camera.far = 25;
+    dirLight.shadow.camera.far = 28;
     scene.add(dirLight);
     const rimLight = new THREE.DirectionalLight(0xe4eeff, 0.85 * Math.PI);
     rimLight.position.set(-7, 6, -7);
@@ -146,15 +171,26 @@
 
     // --- PHYSICS ---
     world = new CANNON.World();
-    world.gravity.set(0, -25, 0); // Heavier gravity prevents "floating" out of view
+    world.gravity.set(0, GRAVITY, 0);
     world.broadphase = new CANNON.NaiveBroadphase();
+    world.solver.iterations = 20;
 
     const floorMat = new CANNON.Material();
-    const wallMat = new CANNON.Material(); // Material for walls
+    const wallMat = new CANNON.Material();
     const diceMat = new CANNON.Material();
 
-    const floorContact = new CANNON.ContactMaterial(floorMat, diceMat, { friction: 0.05, restitution: 0.5 });
-    const wallContact = new CANNON.ContactMaterial(wallMat, diceMat, { friction: 0.0, restitution: 0.8 }); // Bouncy walls
+    const floorContact = new CANNON.ContactMaterial(floorMat, diceMat, {
+      friction: 0.42,
+      restitution: 0.38,
+      contactEquationStiffness: 1e8,
+      contactEquationRelaxation: 3
+    });
+    const wallContact = new CANNON.ContactMaterial(wallMat, diceMat, {
+      friction: 0.0,
+      restitution: 0.58,
+      contactEquationStiffness: 1e8,
+      contactEquationRelaxation: 3
+    });
 
     world.addContactMaterial(floorContact);
     world.addContactMaterial(wallContact);
@@ -166,12 +202,12 @@
     floorBody.quaternion.setFromAxisAngle(new CANNON.Vec3(1, 0, 0), -Math.PI / 2);
     world.addBody(floorBody);
 
-    // --- 3. INVISIBLE WALLS (The "Arena") ---
-    // These keep the dice inside the camera view
-    createWall(0, 5, -6, 20, 10, 1, wallMat);  // Top Wall
-    createWall(0, 5, 6, 20, 10, 1, wallMat);   // Bottom Wall
-    createWall(-4, 5, 0, 1, 10, 20, wallMat);  // Left Wall
-    createWall(4, 5, 0, 1, 10, 20, wallMat);   // Right Wall
+    // --- INVISIBLE ARENA WALLS (fitted to camera viewport) ---
+    wallBodies.top = createWall(0, 6, -6, 30, 14, 2, wallMat);
+    wallBodies.bottom = createWall(0, 6, 6, 30, 14, 2, wallMat);
+    wallBodies.left = createWall(-4, 6, 0, 2, 14, 30, wallMat);
+    wallBodies.right = createWall(4, 6, 0, 2, 14, 30, wallMat);
+    updateArenaBounds();
 
     // Shadow Plane (Visual only)
     const planeGeo = new THREE.PlaneGeometry(30, 30);
@@ -181,20 +217,60 @@
     planeMesh.receiveShadow = true;
     scene.add(planeMesh);
 
-    // Dice Body
-    const shape = new CANNON.Box(new CANNON.Vec3(0.5, 0.5, 0.5));
-    diceBody = new CANNON.Body({ mass: 1, material: diceMat });
+    // Dice Body (1:1 with GLB [-1, 1] bounds)
+    const shape = new CANNON.Box(new CANNON.Vec3(DICE_HALF_EXTENT, DICE_HALF_EXTENT, DICE_HALF_EXTENT));
+    diceBody = new CANNON.Body({
+      mass: 2.5,
+      material: diceMat,
+      linearDamping: AIR_LINEAR_DAMPING,
+      angularDamping: AIR_ANGULAR_DAMPING
+    });
     diceBody.addShape(shape);
-    diceBody.position.set(0, 5, 0);
+    diceBody.position.set(0, 4.5, 0);
     syncBodyInterpolation(diceBody);
     diceBody.addEventListener('collide', (event) => {
       if (!isRolling || event.body.mass !== 0) return;
+      if (event.body === floorBody) {
+        hasHitFloor = true;
+      } else {
+        lastWallHitTime = simElapsed;
+      }
       const speed = Math.abs(event.contact.getImpactVelocityAlongNormal());
       if (speed > stepMaxImpactSpeed) {
         stepMaxImpactSpeed = speed;
       }
     });
     world.addBody(diceBody);
+
+    world.addEventListener('postStep', () => {
+      if (!isRolling) return;
+      simElapsed += FIXED_TIME_STEP;
+      if (hasHitFloor && diceBody.position.y < DICE_HALF_EXTENT + 0.45) {
+        diceBody.linearDamping = GROUND_LINEAR_DAMPING;
+        diceBody.angularDamping = GROUND_ANGULAR_DAMPING;
+      } else {
+        diceBody.linearDamping = AIR_LINEAR_DAMPING;
+        diceBody.angularDamping = AIR_ANGULAR_DAMPING;
+      }
+
+      if (hasHitFloor &&
+          diceBody.position.y < DICE_HALF_EXTENT + 0.85 &&
+          diceBody.velocity.length() < 0.25 &&
+          diceBody.angularVelocity.length() < 0.35) {
+        if (getMaxFaceUpDot() < 0.97) {
+          if ((simElapsed - lastWallHitTime) < 0.15) {
+            if (Math.abs(diceBody.position.x) > wallHalfX - DICE_HALF_EXTENT - 0.8) {
+              diceBody.velocity.x += (diceBody.position.x > 0 ? -1 : 1) * 3.0;
+            }
+            if (Math.abs(diceBody.position.z) > wallHalfZ - DICE_HALF_EXTENT - 0.8) {
+              diceBody.velocity.z += (diceBody.position.z > 0 ? -1 : 1) * 3.0;
+            }
+          }
+          diceBody.angularVelocity.x += (Math.random() - 0.5) * 6.0;
+          diceBody.angularVelocity.z += (Math.random() - 0.5) * 6.0;
+        }
+      }
+    });
 
     // 4. ADD RESIZE LISTENER
     window.addEventListener('resize', onWindowResize, false);
@@ -238,6 +314,33 @@
     body.addShape(shape);
     body.position.set(x, y, z);
     world.addBody(body);
+    return body;
+  }
+
+  function updateArenaBounds() {
+    if (!camera || !wallBodies.left) return;
+    const aspect = Math.max(0.35, camera.aspect || 0.5);
+    const bounceRefY = DICE_HALF_EXTENT + 0.5;
+    const dist = CAMERA_HEIGHT - bounceRefY;
+    const halfVisZ = dist * Math.tan(THREE.MathUtils.degToRad(CAMERA_FOV * 0.5));
+    const halfVisX = halfVisZ * aspect;
+    wallHalfX = Math.max(2.38, halfVisX - 0.10);
+    wallHalfZ = Math.max(4.0, halfVisZ - 0.25);
+    const wallOffset = 1.0; // Half of wall box thickness (2.0)
+    wallBodies.top.position.z = -(wallHalfZ + wallOffset);
+    wallBodies.bottom.position.z = wallHalfZ + wallOffset;
+    wallBodies.left.position.x = -(wallHalfX + wallOffset);
+    wallBodies.right.position.x = wallHalfX + wallOffset;
+  }
+
+  function getMaxFaceUpDot() {
+    let bestDot = -1;
+    for (let i = 0; i < FACE_NORMALS.length; i++) {
+      diceBody.quaternion.vmult(FACE_NORMALS[i].cannonVec, _tmpNormal);
+      const dot = _tmpNormal.dot(CANNON_WORLD_UP);
+      if (dot > bestDot) bestDot = dot;
+    }
+    return bestDot;
   }
 
   function onWindowResize() {
@@ -247,6 +350,7 @@
 
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
+      updateArenaBounds();
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
       renderer.setSize(width, height);
       if (rafId === null) {
@@ -279,7 +383,7 @@
         const loader = new THREE.GLTFLoader();
         loader.parse(buffer, '', function(gltf) {
           diceMesh = gltf.scene;
-          diceMesh.scale.set(2, 2, 2); // Adjust scale to match physics box
+          diceMesh.scale.set(1, 1, 1); // GLB native [-1, 1] bounds match DICE_HALF_EXTENT = 1.0
 
           const patchedMaterials = new Set();
           diceMesh.traverse((node) => {
@@ -358,24 +462,43 @@
     window.throwDice = function() {
       if(!isModelLoaded) return;
       isRolling = true;
+      hasHitFloor = false;
       settleFrames = 0;
+      calmDuration = 0;
+      simElapsed = 0;
+      lastWallHitTime = -1;
       stepMaxImpactSpeed = 0;
       lastImpactTimeMs = 0;
+      world.accumulator = 0;
 
-      diceBody.position.set(0, 5, 0);
+      const angle = Math.random() * Math.PI * 2;
+      const startRadiusX = Math.min(wallHalfX - DICE_HALF_EXTENT - 0.3, 0.7 + Math.random() * 0.6);
+      const startRadiusZ = Math.min(wallHalfZ - DICE_HALF_EXTENT - 0.4, 1.4 + Math.random() * 1.2);
+      const startX = Math.cos(angle) * startRadiusX;
+      const startZ = Math.sin(angle) * startRadiusZ;
+      const startY = DICE_HALF_EXTENT + 2.8 + Math.random() * 0.8;
+
+      diceBody.linearDamping = AIR_LINEAR_DAMPING;
+      diceBody.angularDamping = AIR_ANGULAR_DAMPING;
+      diceBody.position.set(startX, startY, startZ);
       diceBody.velocity.set(0, 0, 0);
       diceBody.angularVelocity.set(0, 0, 0);
       setRandomUniformQuaternion(diceBody.quaternion);
       syncBodyInterpolation(diceBody);
 
-      // Throw Forces
-      const forceX = (Math.random() - 0.5) * 5;
-      const forceZ = (Math.random() - 0.5) * 5;
-      diceBody.applyImpulse(new CANNON.Vec3(forceX, 10, forceZ), new CANNON.Vec3(0, 0, 0));
+      // Strong across-the-table throw with snappy upward arc and brisk multi-axis tumble
+      const targetX = (Math.random() - 0.5) * 1.0;
+      const targetZ = (Math.random() - 0.5) * 1.8;
+      const dx = targetX - startX;
+      const dz = targetZ - startZ;
+      const dLen = Math.hypot(dx, dz) || 1;
+      const horizSpeed = 5.0 + Math.random() * 3.8;
+      const vy = 4.5 + Math.random() * 3.5;
+      diceBody.velocity.set((dx / dLen) * horizSpeed, vy, (dz / dLen) * horizSpeed);
       diceBody.angularVelocity.set(
-        (Math.random() - 0.5) * 30,
-        (Math.random() - 0.5) * 30,
-        (Math.random() - 0.5) * 30
+        (Math.random() < 0.5 ? -1 : 1) * (18 + Math.random() * 20),
+        (Math.random() < 0.5 ? -1 : 1) * (14 + Math.random() * 18),
+        (Math.random() < 0.5 ? -1 : 1) * (18 + Math.random() * 20)
       );
       startLoop();
     }
@@ -394,7 +517,7 @@
       lastFrameTimeMs = frameNow;
 
       stepMaxImpactSpeed = 0;
-      world.step(FIXED_TIME_STEP, dt, 3);
+      world.step(FIXED_TIME_STEP, dt, MAX_SUB_STEPS);
 
       if (isRolling && stepMaxImpactSpeed >= MIN_IMPACT_SPEED) {
         const impactNow = performance.now();
@@ -406,20 +529,29 @@
         }
       }
 
-      if (isRolling && diceBody.velocity.length() < 0.1 && diceBody.angularVelocity.length() < 0.1) {
-         if(diceBody.position.y < 1.0) {
-             isRolling = false;
-             settleFrames = 0;
-             if (diceMesh) {
-               diceMesh.position.copy(diceBody.interpolatedPosition);
-               diceMesh.quaternion.copy(diceBody.interpolatedQuaternion);
-             }
-             determineFace();
-         }
+      if (isRolling &&
+          hasHitFloor &&
+          diceBody.position.y < DICE_HALF_EXTENT + 0.35 &&
+          diceBody.velocity.length() < 0.16 &&
+          diceBody.angularVelocity.length() < 0.20 &&
+          getMaxFaceUpDot() >= 0.97) {
+        calmDuration += dt;
+        if (calmDuration >= 0.05) {
+          isRolling = false;
+          settleFrames = 0;
+          calmDuration = 0;
+          if (diceMesh) {
+            diceMesh.position.copy(diceBody.interpolatedPosition);
+            diceMesh.quaternion.copy(diceBody.interpolatedQuaternion);
+          }
+          determineFace();
+        }
+      } else {
+        calmDuration = 0;
       }
 
       let shouldSleep = false;
-      if (!isRolling && diceBody.position.y < 1.0) {
+      if (!isRolling && diceBody.position.y < DICE_HALF_EXTENT + 0.5) {
         const linSq = diceBody.velocity.lengthSquared();
         const angSq = diceBody.angularVelocity.lengthSquared();
         settleFrames++;
@@ -450,20 +582,10 @@
 
     function determineFace() {
       const worldUp = new THREE.Vector3(0, 1, 0);
-      // Standard Face Normals (Adjust if your model is different)
-      const faces = [
-        { vector: new THREE.Vector3(0, 1, 0), id: 6 }, // Top
-        { vector: new THREE.Vector3(0, -1, 0), id: 1 }, // Bottom
-        { vector: new THREE.Vector3(1, 0, 0), id: 3 }, // Right
-        { vector: new THREE.Vector3(-1, 0, 0), id: 5 }, // Left
-        { vector: new THREE.Vector3(0, 0, 1), id: 2 }, // Front
-        { vector: new THREE.Vector3(0, 0, -1), id: 4 } // Back
-      ];
-
       let maxDot = -1;
       let result = 1;
 
-      faces.forEach(face => {
+      FACE_NORMALS.forEach(face => {
         const transformedVector = face.vector.clone().applyQuaternion(diceMesh.quaternion);
         const dot = transformedVector.dot(worldUp);
         if (dot > maxDot) {
