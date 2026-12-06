@@ -36,6 +36,22 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    androidResources {
+        // App UI uses English only; drop unused Play Services / AndroidX locale tables.
+        localeFilters += listOf("en")
+    }
+
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/androidx/**",
+                "META-INF/*.version",
+                "META-INF/**/LICENSE*",
+                "DebugProbesKt.bin",
+            )
+        }
+    }
+
     signingConfigs {
         create("release") {
             if (keystorePropertiesFile.exists()) {
@@ -55,6 +71,7 @@ android {
                 signingConfigs.getByName("debug")
             }
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
