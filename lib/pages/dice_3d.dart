@@ -10,12 +10,16 @@ class RealPhysicsDiceScreen extends StatefulWidget {
   final bool isExpanded;
   final bool showButton;
   final double? viewportHeight;
+  final bool hapticsEnabled;
+  final ValueChanged<String>? onResult;
 
   const RealPhysicsDiceScreen({
     super.key,
     required this.isExpanded,
     required this.showButton,
     this.viewportHeight,
+    this.hapticsEnabled = true,
+    this.onResult,
   });
 
   @override
@@ -26,7 +30,9 @@ class _RealPhysicsDiceScreenState extends State<RealPhysicsDiceScreen> {
   late WebViewController _controller;
   String _result = "";
   double _opacity = 1.0;
+  bool _isRolling = false;
   bool _isPageReady = false;
+  Brightness? _syncedBrightness;
 
   @override
   void initState() {
@@ -40,12 +46,14 @@ class _RealPhysicsDiceScreenState extends State<RealPhysicsDiceScreen> {
         onMessageReceived: (JavaScriptMessage message) {
           if (!mounted) return;
           if (message.message == "READY") {
+            _isPageReady = true;
+            _syncThemeState();
             _syncPausedState();
             // 4. The HTML is ready, now we inject the model
             _injectDiceModel();
           } else if (HapticHelper.tryHandleImpactMessage(
             message.message,
-            enabled: widget.isExpanded,
+            enabled: widget.isExpanded && widget.hapticsEnabled,
             maxSpeed: 42.0,
             surface: HapticSurface.dice,
           )) {
@@ -55,7 +63,9 @@ class _RealPhysicsDiceScreenState extends State<RealPhysicsDiceScreen> {
             setState(() {
               _result = message.message;
               _opacity = 1.0;
+              _isRolling = false;
             });
+            widget.onResult?.call(message.message);
           }
         },
       )
@@ -65,10 +75,21 @@ class _RealPhysicsDiceScreenState extends State<RealPhysicsDiceScreen> {
           onPageFinished: (url) {
             if (!mounted) return;
             setState(() => _isPageReady = true);
+            _syncThemeState();
             _syncPausedState();
           },
         ),
       );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final Brightness brightness = Theme.of(context).brightness;
+    if (_syncedBrightness != brightness) {
+      _syncedBrightness = brightness;
+      _syncThemeState(brightness: brightness);
+    }
   }
 
   @override
@@ -80,8 +101,22 @@ class _RealPhysicsDiceScreenState extends State<RealPhysicsDiceScreen> {
   }
 
   void _syncPausedState() {
-    if (!_isPageReady) return;
-    _controller.runJavaScript('window.setPaused?.(${widget.showButton});');
+    PhysicsWebViewBridge.syncPaused(
+      _controller,
+      isReady: _isPageReady,
+      paused: widget.showButton,
+    );
+  }
+
+  void _syncThemeState({Brightness? brightness}) {
+    final Brightness target =
+        brightness ?? _syncedBrightness ?? Theme.of(context).brightness;
+    _syncedBrightness = target;
+    PhysicsWebViewBridge.syncTheme(
+      _controller,
+      isReady: _isPageReady,
+      brightness: target,
+    );
   }
 
   // Reads the binary GLB file and sends it to JS as a string
@@ -104,13 +139,28 @@ class _RealPhysicsDiceScreenState extends State<RealPhysicsDiceScreen> {
 
   void _throwDice() {
     if (_isPageReady) {
-      HapticHelper.prepare(surface: HapticSurface.dice);
+      if (widget.hapticsEnabled) {
+        HapticHelper.prepare(surface: HapticSurface.dice);
+      }
       _controller.runJavaScript('throwDice();');
       setState(() {
         _result = "";
         _opacity = 0.0;
+        _isRolling = true;
       });
     }
+  }
+
+  String _buildBadgeText() {
+    if (!widget.isExpanded) return 'D6 Glass Die';
+    if (_isRolling) return 'Rolling…';
+    if (_result.isNotEmpty) return 'Result · $_result';
+    return 'Tap anywhere to roll';
+  }
+
+  String _buildCollapsedLabel() {
+    if (_result.isNotEmpty) return 'Dice Arena · Last: $_result';
+    return 'Dice Arena';
   }
 
   @override
@@ -124,6 +174,9 @@ class _RealPhysicsDiceScreenState extends State<RealPhysicsDiceScreen> {
       collapseIcon: Icons.arrow_drop_down_rounded,
       onTap: _throwDice,
       viewportHeight: widget.viewportHeight,
+      zoneKind: StudioZoneKind.dice,
+      badgeText: _buildBadgeText(),
+      collapsedLabel: _buildCollapsedLabel(),
     );
   }
 }

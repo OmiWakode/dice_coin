@@ -17,6 +17,10 @@ import kotlin.math.roundToLong
 class MainActivity : FlutterActivity() {
     companion object {
         private const val HAPTICS_CHANNEL = "cheeseball.dice_coin/haptics"
+        private const val PREFS_CHANNEL = "cheeseball.dice_coin/preferences"
+        private const val PREFS_NAME = "dice_coin_prefs"
+        private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
     }
 
     private val hapticExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
@@ -64,6 +68,35 @@ class MainActivity : FlutterActivity() {
                             dispatchImpact(vibrator, clamped, kind)
                         }
                     }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            PREFS_CHANNEL,
+        ).setMethodCallHandler { call, result ->
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            when (call.method) {
+                "load" -> {
+                    result.success(
+                        mapOf(
+                            "themeMode" to (prefs.getString(KEY_THEME_MODE, "system") ?: "system"),
+                            "hapticsEnabled" to prefs.getBoolean(KEY_HAPTICS_ENABLED, true),
+                        ),
+                    )
+                }
+                "save" -> {
+                    val editor = prefs.edit()
+                    call.argument<String>("themeMode")?.let {
+                        editor.putString(KEY_THEME_MODE, it)
+                    }
+                    call.argument<Boolean>("hapticsEnabled")?.let {
+                        editor.putBoolean(KEY_HAPTICS_ENABLED, it)
+                    }
+                    editor.apply()
+                    result.success(null)
                 }
                 else -> result.notImplemented()
             }

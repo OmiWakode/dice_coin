@@ -10,6 +10,9 @@
 <body>
 <script>
     let scene, camera, renderer, world, coinBody, floorBody, coinMesh;
+    let hemiLight, dirLight, rimLight, shadowPlaneMat;
+    let envRenderTarget = null;
+    let currentTheme = 'dark';
     let wallHalfX = 3.2;
     let wallHalfZ = 5.5;
     const wallBodies = {};
@@ -102,6 +105,17 @@
       renderer.render(scene, camera);
     }
 
+    window.setTheme = function(theme) {
+      const nextTheme = theme === 'light' ? 'light' : 'dark';
+      if (currentTheme === nextTheme && envRenderTarget !== null) return;
+      currentTheme = nextTheme;
+      if (!scene || !renderer || !hemiLight) return;
+      applyThemeLighting(nextTheme);
+      if (rafId === null && !isPaused && !document.hidden) {
+        renderFrame();
+      }
+    };
+
     window.setPaused = function(paused) {
       const nextPaused = Boolean(paused);
       if (isPaused === nextPaused) return;
@@ -149,11 +163,11 @@
       const ambientLight = new THREE.AmbientLight(0xffffff, 0.30 * Math.PI);
       scene.add(ambientLight);
 
-      const hemiLight = new THREE.HemisphereLight(0xffffff, 0x040d24, 0.32 * Math.PI);
+      hemiLight = new THREE.HemisphereLight(0xffffff, 0x071430, 0.36 * Math.PI);
       scene.add(hemiLight);
 
       // Angled key light to highlight glass bevels and indented letter edges
-      const dirLight = new THREE.DirectionalLight(0xf5faff, 1.45 * Math.PI);
+      dirLight = new THREE.DirectionalLight(0xf5faff, 1.48 * Math.PI);
       dirLight.position.set(7, 13, 6);
       dirLight.castShadow = true;
       dirLight.shadow.mapSize.set(512, 512);
@@ -165,7 +179,7 @@
       dirLight.shadow.camera.far = 28;
       scene.add(dirLight);
 
-      const rimLight = new THREE.DirectionalLight(0xd8ecff, 0.85 * Math.PI);
+      rimLight = new THREE.DirectionalLight(0xd8ecff, 0.95 * Math.PI);
       rimLight.position.set(-7, 6, -7);
       scene.add(rimLight);
 
@@ -176,10 +190,8 @@
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.transmissionResolutionScale = TRANSMISSION_SCALE;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.08;
+      renderer.toneMappingExposure = 1.10;
       document.body.appendChild(renderer.domElement);
-
-      scene.environment = createStudioEnvironment(renderer);
 
       // --- PHYSICS ---
       world = new CANNON.World();
@@ -219,12 +231,14 @@
 
       // Shadow Plane (Visual only; depthWrite disabled so it never slices tilted edges)
       const planeGeo = new THREE.PlaneGeometry(30, 30);
-      const planeMat = new THREE.ShadowMaterial({ opacity: 0.3, depthWrite: false });
-      const planeMesh = new THREE.Mesh(planeGeo, planeMat);
+      shadowPlaneMat = new THREE.ShadowMaterial({ opacity: 0.44, depthWrite: false });
+      const planeMesh = new THREE.Mesh(planeGeo, shadowPlaneMat);
       planeMesh.rotation.x = -Math.PI / 2;
       planeMesh.receiveShadow = true;
       planeMesh.renderOrder = -1;
       scene.add(planeMesh);
+
+      applyThemeLighting(currentTheme);
 
       // --- COIN CONSTRUCTION ---
       const group = new THREE.Group();
@@ -529,10 +543,37 @@
       if(window.CoinChannel) window.CoinChannel.postMessage(result);
     }
 
-    function createStudioEnvironment(targetRenderer) {
+    function applyThemeLighting(theme) {
+      const isLight = theme === 'light';
+      if (hemiLight) {
+        hemiLight.color.setHex(0xffffff);
+        hemiLight.groundColor.setHex(isLight ? 0xe4ecfc : 0x071430);
+        hemiLight.intensity = (isLight ? 0.62 : 0.36) * Math.PI;
+      }
+      if (dirLight) {
+        dirLight.intensity = (isLight ? 1.55 : 1.48) * Math.PI;
+      }
+      if (rimLight) {
+        rimLight.intensity = (isLight ? 0.90 : 0.95) * Math.PI;
+      }
+      if (shadowPlaneMat) {
+        shadowPlaneMat.opacity = isLight ? 0.24 : 0.44;
+      }
+      if (renderer) {
+        renderer.toneMappingExposure = isLight ? 1.16 : 1.10;
+        const nextEnv = createStudioEnvironment(renderer, isLight);
+        if (envRenderTarget) {
+          envRenderTarget.dispose();
+        }
+        envRenderTarget = nextEnv;
+        scene.environment = nextEnv.texture;
+      }
+    }
+
+    function createStudioEnvironment(targetRenderer, isLight) {
       const pmrem = new THREE.PMREMGenerator(targetRenderer);
       const envScene = new THREE.Scene();
-      envScene.background = new THREE.Color(0x0b0b10);
+      envScene.background = new THREE.Color(isLight ? 0xe6eefc : 0x0c101a);
       const disposables = [];
 
       const addPanel = (w, h, color, intensity, x, y, z) => {
@@ -549,15 +590,16 @@
       };
 
       // HDR off-axis studio strips produce crisp glossy glass highlights on bevels.
-      addPanel(11, 6, 0xffffff, 2.6, 9, 8, 7);
-      addPanel(11, 5, 0xd8e8ff, 2.4, -9, 8, -7);
-      addPanel(9, 4, 0xe4f0ff, 2.0, 0, 9, -10);
-      addPanel(10, 4, 0xf2f7ff, 2.2, -6, 9, 8);
+      const boost = isLight ? 1.12 : 1.0;
+      addPanel(11, 6, 0xffffff, 2.6 * boost, 9, 8, 7);
+      addPanel(11, 5, 0xd8e8ff, 2.4 * boost, -9, 8, -7);
+      addPanel(9, 4, 0xe4f0ff, 2.0 * boost, 0, 9, -10);
+      addPanel(10, 4, 0xf2f7ff, 2.2 * boost, -6, 9, 8);
 
       const envRT = pmrem.fromScene(envScene, 0.04);
       for (const item of disposables) item.dispose();
       pmrem.dispose();
-      return envRT.texture;
+      return envRT;
     }
 
     function createGlassMaterial({ color, opacity, edgeOpacity, roughness, clearcoatRoughness, envMapIntensity, side, depthWrite, backfaceScale, cacheKey }) {
