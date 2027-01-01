@@ -10,6 +10,9 @@
 <body>
 <script>
     let scene, camera, renderer, world, diceBody, floorBody, diceMesh;
+    let hemiLight, dirLight, rimLight, shadowPlaneMat;
+    let envRenderTarget = null;
+    let currentTheme = 'dark';
     let wallHalfX = 3.0;
     let wallHalfZ = 5.4;
     const wallBodies = {};
@@ -91,6 +94,17 @@
       }
     }
 
+    window.setTheme = function(theme) {
+      const nextTheme = theme === 'light' ? 'light' : 'dark';
+      if (currentTheme === nextTheme && envRenderTarget !== null) return;
+      currentTheme = nextTheme;
+      if (!scene || !renderer || !hemiLight) return;
+      applyThemeLighting(nextTheme);
+      if (rafId === null && !isPaused && !document.hidden) {
+        renderFrame();
+      }
+    };
+
     window.setPaused = function(paused) {
       const nextPaused = Boolean(paused);
       if (isPaused === nextPaused) return;
@@ -139,9 +153,9 @@
     // --- LIGHTS ---
     const ambientLight = new THREE.AmbientLight(0xffffff, 0.30 * Math.PI);
     scene.add(ambientLight);
-    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x200404, 0.32 * Math.PI);
+    hemiLight = new THREE.HemisphereLight(0xffffff, 0x28080c, 0.36 * Math.PI);
     scene.add(hemiLight);
-    const dirLight = new THREE.DirectionalLight(0xfffaf5, 1.45 * Math.PI);
+    dirLight = new THREE.DirectionalLight(0xfffaf5, 1.45 * Math.PI);
     dirLight.position.set(6, 13, 5);
     dirLight.castShadow = true;
     dirLight.shadow.mapSize.set(512, 512);
@@ -152,7 +166,7 @@
     dirLight.shadow.camera.near = 1;
     dirLight.shadow.camera.far = 28;
     scene.add(dirLight);
-    const rimLight = new THREE.DirectionalLight(0xe4eeff, 0.85 * Math.PI);
+    rimLight = new THREE.DirectionalLight(0xe4eeff, 0.92 * Math.PI);
     rimLight.position.set(-7, 6, -7);
     scene.add(rimLight);
 
@@ -164,10 +178,8 @@
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.transmissionResolutionScale = TRANSMISSION_SCALE;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = 1.10;
     document.body.appendChild(renderer.domElement);
-
-    scene.environment = createStudioEnvironment(renderer);
 
     // --- PHYSICS ---
     world = new CANNON.World();
@@ -211,11 +223,13 @@
 
     // Shadow Plane (Visual only)
     const planeGeo = new THREE.PlaneGeometry(30, 30);
-    const planeMat = new THREE.ShadowMaterial({ opacity: 0.3 });
-    const planeMesh = new THREE.Mesh(planeGeo, planeMat);
+    shadowPlaneMat = new THREE.ShadowMaterial({ opacity: 0.44 });
+    const planeMesh = new THREE.Mesh(planeGeo, shadowPlaneMat);
     planeMesh.rotation.x = -Math.PI / 2;
     planeMesh.receiveShadow = true;
     scene.add(planeMesh);
+
+    applyThemeLighting(currentTheme);
 
     // Dice Body (1:1 with GLB [-1, 1] bounds)
     const shape = new CANNON.Box(new CANNON.Vec3(DICE_HALF_EXTENT, DICE_HALF_EXTENT, DICE_HALF_EXTENT));
@@ -280,10 +294,37 @@
 
   // --- HELPER FUNCTIONS ---
 
-  function createStudioEnvironment(targetRenderer) {
+  function applyThemeLighting(theme) {
+    const isLight = theme === 'light';
+    if (hemiLight) {
+      hemiLight.color.setHex(0xffffff);
+      hemiLight.groundColor.setHex(isLight ? 0xf5e5e6 : 0x28080c);
+      hemiLight.intensity = (isLight ? 0.56 : 0.36) * Math.PI;
+    }
+    if (dirLight) {
+      dirLight.intensity = (isLight ? 1.50 : 1.45) * Math.PI;
+    }
+    if (rimLight) {
+      rimLight.intensity = (isLight ? 0.72 : 0.92) * Math.PI;
+    }
+    if (shadowPlaneMat) {
+      shadowPlaneMat.opacity = isLight ? 0.24 : 0.44;
+    }
+    if (renderer) {
+      renderer.toneMappingExposure = isLight ? 1.15 : 1.10;
+      const nextEnv = createStudioEnvironment(renderer, isLight);
+      if (envRenderTarget) {
+        envRenderTarget.dispose();
+      }
+      envRenderTarget = nextEnv;
+      scene.environment = nextEnv.texture;
+    }
+  }
+
+  function createStudioEnvironment(targetRenderer, isLight) {
     const pmrem = new THREE.PMREMGenerator(targetRenderer);
     const envScene = new THREE.Scene();
-    envScene.background = new THREE.Color(0x0b0b10);
+    envScene.background = new THREE.Color(isLight ? 0xedf0f6 : 0x0d0f17);
     const disposables = [];
 
     const addPanel = (w, h, color, x, y, z) => {
@@ -298,14 +339,14 @@
 
     // Off-axis studio strips give glossy glass reflections on edges and clearcoat.
     addPanel(10, 6, 0xffffff, 10, 6, 8);
-    addPanel(10, 5, 0xd8e6ff, -10, 5, -7);
-    addPanel(8, 4, 0xffe8dd, 0, 4, -11);
+    addPanel(10, 5, isLight ? 0xf2f6ff : 0xd8e6ff, -10, 5, -7);
+    addPanel(8, 4, isLight ? 0xfff5f5 : 0xffe8dd, 0, 4, -11);
     addPanel(9, 4, 0xfff6ee, -6, 6, 9);
 
     const envRT = pmrem.fromScene(envScene, 0.04);
     for (const item of disposables) item.dispose();
     pmrem.dispose();
-    return envRT.texture;
+    return envRT;
   }
 
   function createWall(x, y, z, w, h, d, material) {

@@ -4,6 +4,7 @@ import UIKit
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var hapticsChannel: FlutterMethodChannel?
+  private var preferencesChannel: FlutterMethodChannel?
   private lazy var mediumGenerator = UIImpactFeedbackGenerator(style: .medium)
   private lazy var rigidGenerator = UIImpactFeedbackGenerator(style: .rigid)
   private lazy var heavyGenerator = UIImpactFeedbackGenerator(style: .heavy)
@@ -54,6 +55,36 @@ import UIKit
       }
     }
     self.hapticsChannel = channel
+
+    let prefsChannel = FlutterMethodChannel(
+      name: "cheeseball.dice_coin/preferences",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    prefsChannel.setMethodCallHandler { call, result in
+      let defaults = UserDefaults.standard
+      switch call.method {
+      case "load":
+        let themeMode = defaults.string(forKey: "dice_coin.theme_mode") ?? "system"
+        let hasHaptics = defaults.object(forKey: "dice_coin.haptics_enabled") != nil
+        let hapticsEnabled = hasHaptics ? defaults.bool(forKey: "dice_coin.haptics_enabled") : true
+        result([
+          "themeMode": themeMode,
+          "hapticsEnabled": hapticsEnabled,
+        ])
+      case "save":
+        let args = call.arguments as? [String: Any]
+        if let themeMode = args?["themeMode"] as? String {
+          defaults.set(themeMode, forKey: "dice_coin.theme_mode")
+        }
+        if let hapticsEnabled = args?["hapticsEnabled"] as? Bool {
+          defaults.set(hapticsEnabled, forKey: "dice_coin.haptics_enabled")
+        }
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    self.preferencesChannel = prefsChannel
   }
 
   private func prepareGenerators(for kind: String) {

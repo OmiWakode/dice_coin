@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:dice_coin/helpers/ad_helper.dart';
 import 'package:dice_coin/helpers/haptic_helper.dart';
+import 'package:dice_coin/helpers/preferences_helper.dart';
 import 'package:dice_coin/main.dart';
 import 'package:dice_coin/pages/coin_3d.dart';
 import 'package:dice_coin/pages/dice_3d.dart';
+import 'package:dice_coin/theme/app_theme.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -121,7 +125,63 @@ void main() {
           null,
         );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel(PreferencesHelper.channelName),
+          null,
+        );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(SystemChannels.platform, null);
+  });
+
+  test('AppThemePreference cycles system -> light -> dark -> system', () {
+    expect(AppThemePreference.system.next, AppThemePreference.light);
+    expect(AppThemePreference.light.next, AppThemePreference.dark);
+    expect(AppThemePreference.dark.next, AppThemePreference.system);
+
+    expect(AppThemePreference.fromStorage('light'), AppThemePreference.light);
+    expect(AppThemePreference.fromStorage('dark'), AppThemePreference.dark);
+    expect(AppThemePreference.fromStorage('unknown'), AppThemePreference.system);
+  });
+
+  test('PreferencesHelper loads defaults and persists via platform channel', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+
+    // MissingPluginException falls back safely to defaults.
+    final fallbackPrefs = await PreferencesHelper.load();
+    expect(fallbackPrefs.themePreference, AppThemePreference.system);
+    expect(fallbackPrefs.hapticsEnabled, isTrue);
+
+    final savedPayloads = <Map<String, Object?>>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel(PreferencesHelper.channelName),
+          (MethodCall call) async {
+            if (call.method == 'load') {
+              return <String, Object>{
+                'themeMode': 'dark',
+                'hapticsEnabled': false,
+              };
+            }
+            if (call.method == 'save') {
+              savedPayloads.add(
+                Map<String, Object?>.from(call.arguments as Map),
+              );
+              return null;
+            }
+            return null;
+          },
+        );
+
+    final loaded = await PreferencesHelper.load();
+    expect(loaded.themePreference, AppThemePreference.dark);
+    expect(loaded.hapticsEnabled, isFalse);
+
+    await PreferencesHelper.saveThemePreference(AppThemePreference.light);
+    await PreferencesHelper.saveHapticsEnabled(true);
+    expect(savedPayloads, [
+      <String, Object?>{'themeMode': 'light'},
+      <String, Object?>{'hapticsEnabled': true},
+    ]);
   });
 
   test('AdHelper returns valid AdMob unit IDs for Android and iOS', () {
@@ -395,6 +455,196 @@ void main() {
       await tester.pump();
       expect(recorded.length, 2);
       expect(find.text('IMPACT:18.00'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'DiceCoinApp cycles theme modes, syncs 3D engines, mutes haptics, and tracks recent history',
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+    (WidgetTester tester) async {
+      final savedPrefs = <Map<String, Object?>>[];
+      final hapticCalls = <String>[];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel(PreferencesHelper.channelName),
+            (MethodCall call) async {
+              if (call.method == 'load') {
+                return <String, Object>{
+                  'themeMode': 'light',
+                  'hapticsEnabled': true,
+                };
+              }
+              if (call.method == 'save') {
+                savedPrefs.add(Map<String, Object?>.from(call.arguments as Map));
+                return null;
+              }
+              return null;
+            },
+          );
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel(HapticHelper.channelName),
+            (MethodCall call) async {
+              hapticCalls.add(call.method);
+              return true;
+            },
+          );
+
+      await tester.pumpWidget(const DiceCoinApp());
+      await tester.pumpAndSettle();
+
+      final diceController = fakeWebViewPlatform.controllers[0];
+      final coinController = fakeWebViewPlatform.controllers[1];
+      diceController.channels['DiceChannel']!.onMessageReceived(
+        const JavaScriptMessage(message: 'READY'),
+      );
+      coinController.channels['CoinChannel']!.onMessageReceived(
+        const JavaScriptMessage(message: 'READY'),
+      );
+      await tester.pump();
+
+      // Loaded themePreference == light -> synced 'light' to both engines
+      expect(find.text('Light'), findsOneWidget);
+      expect(find.text('D6 Glass Die'), findsOneWidget);
+      expect(find.text('Sapphire Coin'), findsOneWidget);
+      expect(find.text('Ready'), findsOneWidget);
+      expect(
+        diceController.executedJavaScript,
+        contains("window.setTheme?.('light');"),
+      );
+      expect(
+        coinController.executedJavaScript,
+        contains("window.setTheme?.('light');"),
+      );
+
+      // Cycle Light -> Dark
+      await tester.tap(find.byKey(const Key('theme-cycle-button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Dark'), findsOneWidget);
+      expect(savedPrefs.last, <String, Object?>{'themeMode': 'dark'});
+      expect(
+        diceController.executedJavaScript,
+        contains("window.setTheme?.('dark');"),
+      );
+      expect(
+        coinController.executedJavaScript,
+        contains("window.setTheme?.('dark');"),
+      );
+
+      // Expand Dice, roll result, and verify recent history + themed collapse bar
+      await tester.tap(
+        find.ancestor(
+          of: find.byType(RealPhysicsDiceScreen),
+          matching: find.byType(InkWell),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Tap anywhere to roll'), findsOneWidget);
+      expect(find.text('Coin Arena'), findsOneWidget);
+      expect(find.text('Tap to split'), findsOneWidget);
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(RealPhysicsDiceScreen),
+          matching: find.byType(GestureDetector),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Rolling…'), findsOneWidget);
+      expect(hapticCalls, contains('prepare'));
+
+      diceController.channels['DiceChannel']!.onMessageReceived(
+        const JavaScriptMessage(message: 'IMPACT:12.00'),
+      );
+      diceController.channels['DiceChannel']!.onMessageReceived(
+        const JavaScriptMessage(message: '5'),
+      );
+      await tester.pumpAndSettle();
+
+      expect(hapticCalls, contains('impact'));
+      expect(find.text('Result · 5'), findsOneWidget);
+      expect(find.text('5'), findsNWidgets(2)); // Backdrop watermark + HUD chip
+
+      // Mute haptics via Studio HUD and confirm collision impacts are ignored
+      final int beforeMuteCount = hapticCalls.length;
+      await tester.tap(find.byKey(const Key('haptics-toggle-button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Muted'), findsOneWidget);
+      expect(savedPrefs.last, <String, Object?>{'hapticsEnabled': false});
+
+      diceController.channels['DiceChannel']!.onMessageReceived(
+        const JavaScriptMessage(message: 'IMPACT:20.00'),
+      );
+      await tester.pump();
+      expect(hapticCalls.length, beforeMuteCount);
+
+      // Return to split and switch to Coin, verifying Coin history chip ('H')
+      await tester.tap(
+        find.ancestor(
+          of: find.byType(Coin3DScreen),
+          matching: find.byType(InkWell),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.ancestor(
+          of: find.byType(Coin3DScreen),
+          matching: find.byType(InkWell),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Dice Arena · Last: 5'), findsOneWidget);
+      coinController.channels['CoinChannel']!.onMessageReceived(
+        const JavaScriptMessage(message: 'HEADS'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('H'), findsOneWidget);
+      expect(find.text('Result · HEADS'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'DiceCoinApp does not overwrite user toggles made before preferences load',
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+    (WidgetTester tester) async {
+      final Completer<Map<String, Object>> loadCompleter =
+          Completer<Map<String, Object>>();
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel(PreferencesHelper.channelName),
+            (MethodCall call) async {
+              if (call.method == 'load') {
+                return loadCompleter.future;
+              }
+              return null;
+            },
+          );
+
+      await tester.pumpWidget(const DiceCoinApp());
+      await tester.pump();
+
+      // User toggles theme (Auto -> Light) and haptics (On -> Muted) before load finishes
+      await tester.tap(find.byKey(const Key('theme-cycle-button')));
+      await tester.tap(find.byKey(const Key('haptics-toggle-button')));
+      await tester.pump();
+
+      expect(find.text('Light'), findsOneWidget);
+      expect(find.text('Muted'), findsOneWidget);
+
+      // Delayed native load resolves with different values and must not clobber user choices
+      loadCompleter.complete(<String, Object>{
+        'themeMode': 'dark',
+        'hapticsEnabled': true,
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.text('Light'), findsOneWidget);
+      expect(find.text('Muted'), findsOneWidget);
     },
   );
 }
